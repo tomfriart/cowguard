@@ -79,6 +79,8 @@ function showTab(name) {
   if (name === "activity") loadActivity();
   if (name === "allow") loadAllow();
   if (name === "settings") loadSettings();
+  if (name === "settings") loadNotify();
+  if (name === "blocklists") loadBlocklists();
   if (name === "bans") loadBans();
 }
 $$(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -110,6 +112,7 @@ async function loadSummary() {
       if (state.tab === "bans") loadBans();
     }
     state.lastSeenCheck = s.lastCheck;
+    renderMailcow(s.mailcow);
     $("#dry").hidden = !s.dryRun;
     $("#dryText").textContent = s.pending
       ? `The rules found ${fmtN(s.pending)} addresses or ranges they would ban. Look through them, then start enforcing.`
@@ -474,7 +477,7 @@ async function loadSettings() {
   try {
     const s = await api("GET", "/api/settings");
     const f = $("#settings");
-    for (const k of ["r1Bans", "r2IPs", "r2Days", "r3Attempts", "r3Minutes", "firstDays", "secondDays"]) f[k].value = s[k];
+    for (const k of ["r1Bans", "r2IPs", "r2Days", "r3Attempts", "r3Minutes", "firstDays", "secondDays", "remindDays"]) f[k].value = s[k];
     f.dryRun.checked = s.dryRun;
     f.escalate.checked = s.escalate;
   } catch (e) { toast(e.message, true); }
@@ -483,7 +486,7 @@ $("#settings").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target;
   const body = { dryRun: f.dryRun.checked, escalate: f.escalate.checked };
-  for (const k of ["r1Bans", "r2IPs", "r2Days", "r3Attempts", "r3Minutes", "firstDays", "secondDays"]) body[k] = Number(f[k].value);
+  for (const k of ["r1Bans", "r2IPs", "r2Days", "r3Attempts", "r3Minutes", "firstDays", "secondDays", "remindDays"]) body[k] = Number(f[k].value);
   if (state.summary?.dryRun && !body.dryRun && !confirm("Turn off dry run? The rules will start adding bans to mailcow within a minute.")) return;
   try {
     const r = await api("PUT", "/api/settings", body);
@@ -491,6 +494,112 @@ $("#settings").addEventListener("submit", async (ev) => {
     loadSummary();
   }
   catch (e) { toast(e.message, true); }
+});
+
+// ---- mailcow updates
+const MC_TITLES = {
+  urgent: "mailcow needs a security update",
+  security: "A mailcow security update is available",
+  reminder: "A mailcow update is waiting",
+};
+function renderMailcow(m) {
+  const ban = $("#mcBanner");
+  if (!m) { ban.hidden = true; $("#mcVersion").textContent = ""; return; }
+  const checked = m.checked ? ` (checked ${fmtTime(m.checked)})` : "";
+  $("#mcVersion").textContent = m.level === "unknown"
+    ? `${m.message}${checked}`
+    : `mailcow ${m.installed}${m.level === "ok" && !m.behind.length ? ", up to date" : ""}${checked}.`;
+  if (!MC_TITLES[m.level]) { ban.hidden = true; return; }
+  ban.hidden = false;
+  ban.classList.toggle("urgent", m.level === "urgent");
+  $("#mcTitle").textContent = MC_TITLES[m.level];
+  $("#mcText").textContent = m.message;
+  $("#mcAdv").innerHTML = (m.advisories || []).map((a) =>
+    `<li><a href="${esc(a.url)}" rel="noreferrer" target="_blank">${esc(a.cve || a.id)}</a> ${esc(a.severity)}: ${esc(a.summary)}, fixed in ${esc(a.fixed)}</li>`).join("");
+  const rel = (m.behind || []).slice(-1)[0];
+  const link = $("#mcLink");
+  if (rel && rel.url) { link.href = rel.url; link.textContent = `Release notes for ${rel.tag}`; }
+}
+
+// ---- blocklists
+async function loadBlocklists() {
+  try {
+    const r = await api("GET", "/api/blocklists");
+    const fw = r.firewall;
+    const where = fw.iface ? `coming in on ${esc(fw.iface)}` : "on every interface";
+    $("#fwStatus").innerHTML = fw.error
+      ? `<span class="err">${esc(fw.error)}</span>`
+      : fw.applied
+        ? `The firewall drops traffic ${where} from ${fmtN(fw.entries)} networks. Last written ${esc(fmtTime(fw.applied))}.`
+        : "The firewall table has not been written yet.";
+    $("#blTable tbody").innerHTML = r.lists.map((l) => `<tr data-id="${l.id}">
+      <td><input type="checkbox" data-act="on" ${l.on ? "checked" : ""} aria-label="Use ${esc(l.name)}"></td>
+      <td><b>${esc(l.name)}</b>${l.builtin ? ' <span class="tag">default</span>' : ""}<div class="muted">${esc(l.url)}</div>${l.error ? `<div class="err">Last fetch failed: ${esc(l.error)}</div>` : ""}</td>
+      <td class="num">${l.updated ? fmtN(l.entries) : "–"}</td>
+      <td>${l.updated ? esc(ago(l.updated)) : l.on ? "fetching…" : "–"}</td>
+      <td class="num">${fmtN(l.dropped)}</td>
+      <td class="actions">${l.builtin ? "" : '<button class="small danger" data-act="del">Remove</button>'}</td></tr>`).join("");
+  } catch (e) { $("#fwStatus").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+$("#blTable tbody").addEventListener("click", async (ev) => {
+  const tr = ev.target.closest("tr[data-id]");
+  const act = ev.target.dataset.act;
+  if (!tr || !act) return;
+  const id = Number(tr.dataset.id);
+  try {
+    if (act === "on") {
+      await api("PUT", "/api/blocklists", { id, on: ev.target.checked });
+      toast(ev.target.checked ? "List switched on. It is fetched and applied in the background." : "List switched off.");
+    } else if (act === "del") {
+      if (!confirm("Remove this list?")) return;
+      await api("DELETE", "/api/blocklists?id=" + id);
+      toast("List removed.");
+    }
+  } catch (e) { toast(e.message, true); }
+  setTimeout(loadBlocklists, 1500);
+});
+$("#addList").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  try {
+    await api("POST", "/api/blocklists", { name: f.name.value.trim(), url: f.url.value.trim() });
+    toast("List added. It is fetched and applied in the background.");
+    f.reset();
+  } catch (e) { toast(e.message, true); }
+  setTimeout(loadBlocklists, 2500);
+});
+$("#blRefresh").addEventListener("click", async () => {
+  try { await api("POST", "/api/blocklists/refresh"); toast("Fetching all lists. This can take a minute."); }
+  catch (e) { toast(e.message, true); }
+  setTimeout(loadBlocklists, 5000);
+});
+
+// ---- alerts
+async function loadNotify() {
+  try {
+    const n = await api("GET", "/api/notify");
+    $("#ntfyState").textContent = n.ntfy ? `ntfy is set up (${n.ntfyHost}${n.ntfyToken ? ", with a token" : ""}).` : "ntfy is not set up.";
+    $("#discordState").textContent = n.discord ? "The Discord webhook is set up." : "Discord is not set up.";
+  } catch (e) { toast(e.message, true); }
+}
+$("#notify").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target, body = {};
+  for (const k of ["ntfyURL", "ntfyToken", "discordURL"]) if (f[k].value.trim()) body[k] = f[k].value.trim();
+  if (!Object.keys(body).length) { toast("Nothing to save: fill in an address first.", true); return; }
+  try { await api("PUT", "/api/notify", body); f.reset(); toast("Saved alerts."); loadNotify(); }
+  catch (e) { toast(e.message, true); }
+});
+$("#notify").addEventListener("click", async (ev) => {
+  const t = ev.target.dataset.test, c = ev.target.dataset.clear;
+  try {
+    if (t) { await api("POST", "/api/notify/test", { channel: t }); toast(`Sent a test alert to ${t === "ntfy" ? "ntfy" : "Discord"}.`); }
+    if (c) {
+      if (!confirm(`Remove the ${c === "ntfy" ? "ntfy" : "Discord"} alert address?`)) return;
+      await api("PUT", "/api/notify", c === "ntfy" ? { ntfyURL: "", ntfyToken: "" } : { discordURL: "" });
+      toast("Removed."); loadNotify();
+    }
+  } catch (e) { toast(e.message, true); }
 });
 
 // ---- start

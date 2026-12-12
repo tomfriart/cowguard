@@ -61,7 +61,7 @@ func TestBanRoundTrip(t *testing.T) {
 
 func TestSettingsDefaults(t *testing.T) {
 	st, err := open(t).Settings()
-	want := Settings{DryRun: true, R1Bans: 2, R2IPs: 3, R2Days: 30, R3Attempts: 10, R3Minutes: 60, Escalate: true, FirstDays: 90, SecondDays: 365}
+	want := Settings{DryRun: true, R1Bans: 2, R2IPs: 3, R2Days: 30, R3Attempts: 10, R3Minutes: 60, Escalate: true, FirstDays: 90, SecondDays: 365, RemindDays: 14}
 	if err != nil || st != want {
 		t.Fatalf("got %+v %v", st, err)
 	}
@@ -177,5 +177,58 @@ func TestBanStrikes(t *testing.T) {
 	s.ResetStrikes("1.2.3.4/32")
 	if b, _ := s.BanByNetwork("1.2.3.4/32"); b.Strikes != 0 {
 		t.Fatalf("not reset %+v", b)
+	}
+}
+
+func TestBlocklists(t *testing.T) {
+	s := open(t)
+	ls, err := s.Blocklists()
+	if err != nil || len(ls) != 3 || !ls[0].Builtin || !ls[0].On || ls[0].URL != "https://www.spamhaus.org/drop/drop_v4.json" {
+		t.Fatalf("defaults %+v %v", ls, err)
+	}
+	id, err := s.AddBlocklist("mine", "https://example.com/bad.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddBlocklist("again", "https://example.com/bad.txt"); err == nil {
+		t.Fatal("duplicate URL accepted")
+	}
+	if err := s.SaveBlocklistData(id, "192.0.2.0/24\n", 1, 50); err != nil {
+		t.Fatal(err)
+	}
+	s.SaveBlocklistError(id, 60, "timeout")
+	s.AddDropped(map[int64]uint64{id: 7})
+	s.AddDropped(map[int64]uint64{id: 5})
+	b, _ := s.Blocklist(id)
+	if b.Entries != 1 || b.Updated != 50 || b.Tried != 60 || b.Error != "timeout" || b.Dropped != 12 || !b.On {
+		t.Fatalf("list %+v", b)
+	}
+	if d, _ := s.BlocklistData(id); d != "192.0.2.0/24\n" {
+		t.Fatalf("data %q", d)
+	}
+	s.SetBlocklistOn(id, false)
+	if b, _ := s.Blocklist(id); b.On {
+		t.Fatal("still on")
+	}
+	if err := s.DeleteBlocklist(ls[0].ID); err == nil {
+		t.Fatal("built-in list deleted")
+	}
+	if err := s.DeleteBlocklist(id); err != nil {
+		t.Fatal(err)
+	}
+	if ls, _ := s.Blocklists(); len(ls) != 3 {
+		t.Fatalf("after delete %d", len(ls))
+	}
+}
+
+func TestKV(t *testing.T) {
+	s := open(t)
+	if v, err := s.Get("x"); err != nil || v != "" {
+		t.Fatalf("empty %q %v", v, err)
+	}
+	s.Put("x", "1")
+	s.Put("x", "2")
+	if v, _ := s.Get("x"); v != "2" {
+		t.Fatalf("got %q", v)
 	}
 }

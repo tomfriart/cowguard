@@ -64,6 +64,7 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"permanent": len(act), "temporary": temp, "attempts24h": att, "netfilterBans24h": nfb, "newBans24h": cg,
 		"version": s.info.Version, "mailHost": s.info.MailHost, "dryRun": st.DryRun, "pending": pending, "lastCheck": lastCheck, "lastNewBans": lastNew, "redisOK": redisOK, "ruleNames": RuleNames, "now": now(),
+		"mailcow": s.mailcowStatus(),
 	})
 }
 
@@ -536,6 +537,7 @@ func (s *Server) addAllow(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.st.SetAllow(n, req.Note, true)
 	s.eng.Unlock()
+	s.rebuildBlocklists() // an allowlisted network is never blocked
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -552,6 +554,7 @@ func (s *Server) delAllow(w http.ResponseWriter, r *http.Request) {
 	s.eng.Lock()
 	err = s.st.SetAllow(n, "", false)
 	s.eng.Unlock()
+	s.rebuildBlocklists()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -569,7 +572,8 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
-	var st store.Settings
+	old, _ := s.st.Settings()
+	st := old // fields the page leaves out keep their value
 	if !decode(w, r, &st) {
 		return
 	}
@@ -587,11 +591,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "a rule that is on needs a time window above 0")
 		return
 	}
+	if st.RemindDays < 1 || st.RemindDays > 365 {
+		writeErr(w, 400, "the update reminder must be between 1 and 365 days")
+		return
+	}
 	if st.Escalate && (st.FirstDays < 1 || st.SecondDays < st.FirstDays || st.SecondDays > 3650) {
 		writeErr(w, 400, "ban lengths: the first must be at least 1 day, the second at least as long as the first, and at most 3650 days")
 		return
 	}
-	old, _ := s.st.Settings()
 	if err := s.st.SaveSettings(st); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -666,4 +673,15 @@ func (s *Server) network(raw string) (string, error) {
 		}
 	}
 	return "", err
+}
+
+// mailcowStatus is the latest mailcow version check, or nil before the first one.
+func (s *Server) mailcowStatus() any {
+	if s.x.Watcher == nil {
+		return nil
+	}
+	if st := s.x.Watcher.Status(); st.Checked > 0 {
+		return st
+	}
+	return nil
 }

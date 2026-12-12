@@ -31,6 +31,15 @@
   </div>
 </section>
 
+<section id="mcBanner" class="notice" hidden>
+  <div>
+    <h2 id="mcTitle"></h2>
+    <p id="mcText"></p>
+    <ul id="mcAdv"></ul>
+  </div>
+  <a id="mcLink" class="button" href="https://docs.mailcow.email/maintenance/update/" rel="noreferrer" target="_blank">How to update mailcow</a>
+</section>
+
 <section class="counters" aria-label="Summary">
   <div><b id="cPerm">–</b><span>permanent bans</span></div>
   <div><b id="cTemp">–</b><span>temporary netfilter bans</span></div>
@@ -43,6 +52,7 @@
   <button role="tab" data-tab="stats" aria-selected="false">Statistics</button>
   <button role="tab" data-tab="activity" aria-selected="false">Activity</button>
   <button role="tab" data-tab="allow" aria-selected="false">Allowlist</button>
+  <button role="tab" data-tab="blocklists" aria-selected="false">Blocklists</button>
   <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
 </nav>
 
@@ -129,6 +139,22 @@
   <p id="mcAllow" class="muted"></p>
 </section>
 
+<!-- Blocklists -->
+<section id="tab-blocklists" class="tab" hidden>
+  <p id="fwStatus" class="muted"></p>
+  <div class="scroll"><table id="blTable"><thead><tr>
+    <th>On</th><th>List</th><th class="num">Entries</th><th>Updated</th><th class="num" title="Packets dropped from addresses on this list">Dropped</th><th><span class="sr">Actions</span></th>
+  </tr></thead><tbody></tbody></table></div>
+  <form id="addList" class="bar">
+    <label>Name <input name="name" placeholder="my list" autocomplete="off"></label>
+    <label class="grow">List address <input name="url" type="url" placeholder="https://example.com/bad-ips.txt" required autocomplete="off"></label>
+    <button class="primary">Add list</button>
+  </form>
+  <p class="muted">A list is any text file with one address or network per line; comments after # or ; are ignored. Lists are fetched once a day.
+    Private networks, the addresses in PROTECT and both allowlists are never blocked, even when a list names them.
+    <button id="blRefresh" class="link" type="button">Fetch all lists now</button></p>
+</section>
+
 <!-- Settings -->
 <section id="tab-settings" class="tab" hidden>
   <form id="settings" class="settings">
@@ -155,8 +181,30 @@
       <label class="check"><input name="dryRun" type="checkbox"> Dry run: rules only list what they would ban</label>
       <p class="muted">Bans you add by hand always take effect.</p>
     </fieldset>
+    <fieldset>
+      <legend>mailcow updates</legend>
+      <p>Remind me when a mailcow release has not been installed for <input name="remindDays" type="number" min="1" max="365"> days. Security fixes are shown at once.</p>
+    </fieldset>
     <p class="muted">Set a number to 0 to turn that rule off.</p>
     <button class="primary">Save settings</button>
+  </form>
+  <form id="notify" class="settings">
+    <fieldset>
+      <legend>Alerts</legend>
+      <p class="muted">The banner on this page always shows mailcow update warnings. To also get a push message, add ntfy, a Discord webhook or both. Saved addresses are not shown again; leave a field empty to keep it.</p>
+      <label>ntfy topic URL <input name="ntfyURL" type="url" placeholder="https://ntfy.sh/your-topic" autocomplete="off"></label>
+      <label>ntfy access token (optional) <input name="ntfyToken" type="password" autocomplete="off"></label>
+      <p id="ntfyState" class="muted"></p>
+      <label>Discord webhook URL <input name="discordURL" type="url" placeholder="https://discord.com/api/webhooks/…" autocomplete="off"></label>
+      <p id="discordState" class="muted"></p>
+    </fieldset>
+    <div class="bar">
+      <button class="primary">Save alerts</button>
+      <button type="button" data-test="ntfy">Send ntfy test</button>
+      <button type="button" data-test="discord">Send Discord test</button>
+      <button type="button" data-clear="ntfy" class="danger">Remove ntfy</button>
+      <button type="button" data-clear="discord" class="danger">Remove Discord</button>
+    </div>
   </form>
 </section>
 </main>
@@ -184,7 +232,7 @@
 
 <div id="tip" class="tip" role="tooltip" hidden></div>
 <div id="toast" class="toast" role="alert" hidden></div>
-<footer><span id="version"></span> Country data: <a href="https://db-ip.com" rel="noreferrer">IP Geolocation by DB-IP</a></footer>
+<footer><span id="version"></span> <span id="mcVersion"></span> Country data: <a href="https://db-ip.com" rel="noreferrer">IP Geolocation by DB-IP</a></footer>
 <script src="app.js"></script>
 </body>
 </html>

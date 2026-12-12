@@ -28,7 +28,10 @@ type env struct {
 	eng *engine.Engine
 }
 
-func setup(t *testing.T) *env {
+func setup(t *testing.T) *env { return setupX(t, nil) }
+
+// setupX builds the server; extras, when given, receives the store and engine to add parts.
+func setupX(t *testing.T, extras func(*store.Store, *engine.Engine) Extras) *env {
 	t.Helper()
 	mr := miniredis.RunT(t)
 	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
@@ -38,7 +41,11 @@ func setup(t *testing.T) *env {
 	t.Cleanup(func() { st.Close() })
 	mc := mailcow.New(mr.Addr(), "")
 	eng := engine.New(st, mc, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	return &env{NewServer(Info{Version: "1.2.3", MailHost: "mail.example.com"}, st, eng, mc, nil, []netip.Prefix{netip.MustParsePrefix("10.20.30.0/24"), netip.MustParsePrefix("10.40.50.0/24")}, []string{"10.20.30.11:41024"}), st, mr, eng}
+	x := Extras{}
+	if extras != nil {
+		x = extras(st, eng)
+	}
+	return &env{NewServer(Info{Version: "1.2.3", MailHost: "mail.example.com"}, x, st, eng, mc, nil, []netip.Prefix{netip.MustParsePrefix("10.20.30.0/24"), netip.MustParsePrefix("10.40.50.0/24")}, []string{"10.20.30.11:41024"}), st, mr, eng}
 }
 
 func (v *env) do(method, path, body, from string, hdr map[string]string) *httptest.ResponseRecorder {

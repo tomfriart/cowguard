@@ -12,7 +12,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags="-s -w -X main.version=${VERSION}" -o /cowguard .
 
 FROM alpine:3.22
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata nftables
 COPY --from=build /cowguard /usr/local/bin/cowguard
 VOLUME /data
 ENTRYPOINT ["/usr/local/bin/cowguard"]

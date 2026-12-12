@@ -45,9 +45,11 @@ type Settings struct {
 	Escalate   bool `json:"escalate"`
 	FirstDays  int  `json:"firstDays"`
 	SecondDays int  `json:"secondDays"`
+	// RemindDays: show a reminder when a mailcow release has not been installed for this long
+	RemindDays int `json:"remindDays"`
 }
 
-var DefaultSettings = Settings{DryRun: true, R1Bans: 2, R2IPs: 3, R2Days: 30, R3Attempts: 10, R3Minutes: 60, Escalate: true, FirstDays: 90, SecondDays: 365}
+var DefaultSettings = Settings{DryRun: true, R1Bans: 2, R2IPs: 3, R2Days: 30, R3Attempts: 10, R3Minutes: 60, Escalate: true, FirstDays: 90, SecondDays: 365, RemindDays: 14}
 
 type EventQuery struct {
 	Network string // IP or CIDR; events whose address lies inside it
@@ -93,6 +95,10 @@ CREATE TABLE IF NOT EXISTS bans(id INTEGER PRIMARY KEY, network TEXT UNIQUE, sou
 CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, time INTEGER, network TEXT, rule TEXT, reason TEXT, evidence TEXT, applied INTEGER);
 CREATE TABLE IF NOT EXISTS allow(network TEXT PRIMARY KEY, note TEXT, on_ INTEGER, ours INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), json TEXT);
+CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS blocklists(id INTEGER PRIMARY KEY, name TEXT, url TEXT UNIQUE, on_ INTEGER, builtin INTEGER,
+  entries INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, tried INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+  dropped INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL DEFAULT '');
 `
 
 func Open(path string) (*Store, error) {
@@ -110,6 +116,9 @@ func Open(path string) (*Store, error) {
 	// rows from before 1.0.2 were all mirrored into mailcow by cowguard
 	db.Exec(`ALTER TABLE allow ADD COLUMN ours INTEGER NOT NULL DEFAULT 1`)
 	db.Exec(`ALTER TABLE bans ADD COLUMN strikes INTEGER NOT NULL DEFAULT 0`)
+	for _, b := range DefaultBlocklists {
+		db.Exec(`INSERT OR IGNORE INTO blocklists(name,url,on_,builtin) VALUES(?,?,1,1)`, b.Name, b.URL)
+	}
 	if err := migrateEvents(db); err != nil {
 		db.Close()
 		return nil, err
@@ -514,4 +523,133 @@ func (s *Store) MarkAllowOurs(network string) error {
 func (s *Store) ResetStrikes(network string) error {
 	_, err := s.db.Exec(`UPDATE bans SET strikes=0 WHERE network=?`, network)
 	return err
+}
+
+// Get returns a stored value ("" when unset).
+func (s *Store) Get(key string) (string, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM kv WHERE key=?`, key).Scan(&v)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return v, err
+}
+
+// Put stores a value.
+func (s *Store) Put(key, value string) error {
+	_, err := s.db.Exec(`INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+// Blocklist is a public list of addresses dropped by cowguard's firewall table.
+type Blocklist struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	URL     string `json:"url"`
+	On      bool   `json:"on"`
+	Builtin bool   `json:"builtin"`
+	Entries int    `json:"entries"` // in the last good copy
+	Updated int64  `json:"updated"` // when the last good copy was fetched
+	Tried   int64  `json:"tried"`   // last fetch attempt
+	Error   string `json:"error"`   // of the last attempt; empty when it worked
+	Dropped uint64 `json:"dropped"` // packets dropped, saved before each rebuild of the firewall table
+}
+
+// DefaultBlocklists are added on first start, switched on.
+var DefaultBlocklists = []Blocklist{
+	{Name: "Spamhaus DROP (IPv4)", URL: "https://www.spamhaus.org/drop/drop_v4.json"},
+	{Name: "Spamhaus DROP (IPv6)", URL: "https://www.spamhaus.org/drop/drop_v6.json"},
+	{Name: "blocklist.de mail attackers", URL: "https://lists.blocklist.de/lists/mail.txt"},
+}
+
+const blCols = `id,name,url,on_,builtin,entries,updated,tried,error,dropped`
+
+func scanBlocklist(sc interface{ Scan(...any) error }) (Blocklist, error) {
+	var b Blocklist
+	var on, bi int
+	err := sc.Scan(&b.ID, &b.Name, &b.URL, &on, &bi, &b.Entries, &b.Updated, &b.Tried, &b.Error, &b.Dropped)
+	b.On, b.Builtin = on == 1, bi == 1
+	return b, err
+}
+
+func (s *Store) Blocklists() ([]Blocklist, error) {
+	rows, err := s.db.Query(`SELECT ` + blCols + ` FROM blocklists ORDER BY builtin DESC, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Blocklist{}
+	for rows.Next() {
+		b, err := scanBlocklist(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Blocklist(id int64) (*Blocklist, error) {
+	b, err := scanBlocklist(s.db.QueryRow(`SELECT `+blCols+` FROM blocklists WHERE id=?`, id))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return &b, err
+}
+
+func (s *Store) AddBlocklist(name, url string) (int64, error) {
+	r, err := s.db.Exec(`INSERT INTO blocklists(name,url,on_,builtin) VALUES(?,?,1,0)`, name, url)
+	if err != nil {
+		return 0, err
+	}
+	return r.LastInsertId()
+}
+
+func (s *Store) SetBlocklistOn(id int64, on bool) error {
+	v := 0
+	if on {
+		v = 1
+	}
+	_, err := s.db.Exec(`UPDATE blocklists SET on_=? WHERE id=?`, v, id)
+	return err
+}
+
+// DeleteBlocklist removes a list the owner added; built-in lists can only be switched off.
+func (s *Store) DeleteBlocklist(id int64) error {
+	r, err := s.db.Exec(`DELETE FROM blocklists WHERE id=? AND builtin=0`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// SaveBlocklistData keeps a good copy of a list (one network per line).
+func (s *Store) SaveBlocklistData(id int64, data string, entries int, at int64) error {
+	_, err := s.db.Exec(`UPDATE blocklists SET data=?, entries=?, updated=?, tried=?, error='' WHERE id=?`, data, entries, at, at, id)
+	return err
+}
+
+// SaveBlocklistError records a failed fetch; the last good copy stays.
+func (s *Store) SaveBlocklistError(id int64, at int64, msg string) error {
+	_, err := s.db.Exec(`UPDATE blocklists SET tried=?, error=? WHERE id=?`, at, msg, id)
+	return err
+}
+
+func (s *Store) BlocklistData(id int64) (string, error) {
+	var d string
+	err := s.db.QueryRow(`SELECT data FROM blocklists WHERE id=?`, id).Scan(&d)
+	return d, err
+}
+
+// AddDropped adds packet counts to the lists' totals.
+func (s *Store) AddDropped(n map[int64]uint64) error {
+	for id, c := range n {
+		if _, err := s.db.Exec(`UPDATE blocklists SET dropped=dropped+? WHERE id=?`, c, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

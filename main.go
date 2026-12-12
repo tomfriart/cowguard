@@ -16,11 +16,13 @@ import (
 	"syscall"
 	"time"
 
+	"cowguard/blocklist"
 	"cowguard/engine"
 	"cowguard/geo"
 	"cowguard/mailcow"
 	"cowguard/rules"
 	"cowguard/store"
+	"cowguard/updates"
 	"cowguard/web"
 )
 
@@ -100,14 +102,38 @@ func run(log *slog.Logger) error {
 	eng := engine.New(st, mc, log)
 	g := geo.Open(dataDir, log)
 
+	iface := os.Getenv("BLOCK_IFACE")
+	if !blocklist.ValidIface(iface) {
+		return fmt.Errorf("BLOCK_IFACE: %q is not an interface name", iface)
+	}
+	client := &http.Client{Timeout: 60 * time.Second}
+	ua := "cowguard/" + version + " (+https://github.com/tomfriart/cowguard)"
+	bl := &blocklist.Manager{St: st, FW: blocklist.NFT{}, Client: client, Iface: iface, UA: ua, Allow: eng.Allowlist,
+		Now: func() int64 { return time.Now().Unix() }, Log: log}
+	watch := &updates.Watcher{St: st, InfoPath: env("MAILCOW_INFO", "/mailcow/inc/app_info.inc.php"), Client: client,
+		Checker: &updates.Checker{API: "https://api.github.com/repos/mailcow/mailcow-dockerized", Client: client, UA: ua},
+		Now:     func() int64 { return time.Now().Unix() }, Log: log}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go eng.Run(ctx)
+	go every(ctx, 10*time.Second, 6*time.Hour, func() { watch.Check(ctx) })
+	go func() {
+		// restore the table from the stored copies at once, then fetch what is due
+		if err := bl.Rebuild(ctx); err != nil {
+			log.Warn("blocklists", "err", err)
+		}
+		every(ctx, 30*time.Second, time.Hour, func() {
+			if err := bl.Refresh(ctx, false); err != nil {
+				log.Warn("blocklists", "err", err)
+			}
+		})
+	}()
 
 	info := web.Info{Version: version, MailHost: mailHost}
 	srv := &http.Server{
 		Addr:              listen,
-		Handler:           web.NewServer(info, st, eng, mc, g, allowNets, list(os.Getenv("ALLOWED_HOSTS"))),
+		Handler:           web.NewServer(info, web.Extras{Watcher: watch, Blocklists: bl, Client: client}, st, eng, mc, g, allowNets, list(os.Getenv("ALLOWED_HOSTS"))),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -124,4 +150,19 @@ func run(log *slog.Logger) error {
 	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return srv.Shutdown(shut)
+}
+
+// every runs f after first, then every interval, until ctx ends.
+func every(ctx context.Context, first, interval time.Duration, f func()) {
+	t := time.NewTimer(first)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			f()
+			t.Reset(interval)
+		}
+	}
 }

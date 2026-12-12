@@ -8,6 +8,9 @@ services:
     # host network: cowguard sees real client addresses and reaches mailcow's
     # Redis on the mailcow bridge (172.22.1.249 by default)
     network_mode: host
+    # lets cowguard manage its own firewall table for the blocklists (and nothing else)
+    cap_add:
+      - NET_ADMIN
     environment:
       # where the page listens; bind it to a LAN address, not to 0.0.0.0
       LISTEN: 192.168.1.10:41024
@@ -21,8 +24,13 @@ services:
       PROTECT: ""
       # mailcow's Redis; change only if you changed IPV4_NETWORK in mailcow.conf
       REDIS_ADDR: 172.22.1.249:6379
+      # blocklists drop traffic coming in on this interface; empty: every interface
+      # (e.g. wg0 when mail arrives through a WireGuard tunnel)
+      BLOCK_IFACE: ""
       TZ: Europe/Brussels
     volumes:
       - ./data:/data
       # cowguard reads REDISPASS and MAILCOW_HOSTNAME from it
       - /opt/mailcow-dockerized/mailcow.conf:/mailcow/mailcow.conf:ro
+      # cowguard reads the installed mailcow version here (a folder, so updates show)
+      - /opt/mailcow-dockerized/data/web/inc:/mailcow/inc:ro

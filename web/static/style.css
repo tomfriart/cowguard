@@ -185,3 +185,14 @@ footer { padding: 1rem 2rem 2rem; color: var(--ink-2); font-size: .85rem; }
 .fs1 { fill: var(--s1); } .fs2 { fill: var(--s2); } .fs3 { fill: var(--s3); } .fs4 { fill: var(--s4); }
 .fs5 { fill: var(--s5); } .fs6 { fill: var(--s6); } .fs7 { fill: var(--s7); } .fs8 { fill: var(--s8); }
 .bad { color: var(--red); font-weight: 600; }
+
+/* mailcow update banner */
+.notice { margin: .6rem 2rem; padding: .9rem 1.2rem; background: var(--amber-soft); border-left: 4px solid #d99a00; display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; }
+.notice.urgent { background: var(--red-soft); border-left-color: var(--red); }
+.notice h2 { font-size: 1.1rem; }
+.notice p { margin: .25rem 0 0; max-width: 75ch; }
+.notice ul { margin: .4rem 0 0; padding-left: 1.2rem; }
+a.button { display: inline-block; text-decoration: none; border-radius: 4px; padding: .4rem .85rem; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+.settings label { display: block; margin: .5rem 0; }
+.settings label input[type=url], .settings label input[type=password] { width: min(100%, 34rem); display: block; }
+.err { color: var(--red); }

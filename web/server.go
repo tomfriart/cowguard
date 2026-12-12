@@ -27,6 +27,7 @@ type Info struct {
 
 type Server struct {
 	info  Info
+	x     Extras
 	st    *store.Store
 	eng   *engine.Engine
 	mc    *mailcow.Client
@@ -37,8 +38,8 @@ type Server struct {
 
 // allowNets are the client networks that may use the page; hosts are the Host
 // header values it may be opened with (DNS rebinding guard).
-func NewServer(info Info, st *store.Store, eng *engine.Engine, mc *mailcow.Client, g *geo.DB, allowNets []netip.Prefix, hosts []string) http.Handler {
-	s := &Server{info: info, st: st, eng: eng, mc: mc, geo: g, allow: allowNets, hosts: map[string]bool{}}
+func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, mc *mailcow.Client, g *geo.DB, allowNets []netip.Prefix, hosts []string) http.Handler {
+	s := &Server{info: info, x: x, st: st, eng: eng, mc: mc, geo: g, allow: allowNets, hosts: map[string]bool{}}
 	for _, h := range hosts {
 		s.hosts[strings.ToLower(strings.TrimSpace(h))] = true
 	}
@@ -59,6 +60,14 @@ func NewServer(info Info, st *store.Store, eng *engine.Engine, mc *mailcow.Clien
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	mux.HandleFunc("GET /api/activity", s.activity)
 	mux.HandleFunc("GET /api/pending", s.pending)
+	mux.HandleFunc("GET /api/blocklists", s.listBlocklists)
+	mux.HandleFunc("POST /api/blocklists", s.addBlocklist)
+	mux.HandleFunc("PUT /api/blocklists", s.switchBlocklist)
+	mux.HandleFunc("DELETE /api/blocklists", s.delBlocklist)
+	mux.HandleFunc("POST /api/blocklists/refresh", s.refreshBlocklists)
+	mux.HandleFunc("GET /api/notify", s.getNotify)
+	mux.HandleFunc("PUT /api/notify", s.putNotify)
+	mux.HandleFunc("POST /api/notify/test", s.testNotify)
 	return s.guard(mux)
 }
 
