@@ -40,7 +40,11 @@ func (s *Server) rebuildBlocklists() {
 	if s.x.Blocklists == nil {
 		return
 	}
-	s.background(func(ctx context.Context) { s.x.Blocklists.Rebuild(ctx) })
+	s.background(func(ctx context.Context) {
+		if err := s.x.Blocklists.Rebuild(ctx); err != nil {
+			s.x.Blocklists.Log.Warn("blocklists after an allowlist change", "err", err)
+		}
+	})
 }
 
 func (s *Server) listBlocklists(w http.ResponseWriter, r *http.Request) {

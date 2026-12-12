@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"cowguard/store"
 )
@@ -56,9 +57,9 @@ func TestScript(t *testing.T) {
 		"set l3v4 { type ipv4_addr; flags interval; auto-merge; elements = { 192.0.2.0/24, 198.51.100.1/32 } }",
 		"set l3v6 { type ipv6_addr; flags interval; auto-merge; }",
 		"set l4v6 { type ipv6_addr; flags interval; auto-merge; elements = { 2001:db8::/32 } }",
-		"type filter hook prerouting priority raw; policy accept;",
-		`iifname "wg0" ip saddr @l3v4 counter drop comment "l3"`,
-		`iifname "wg0" ip6 saddr @l4v6 counter drop comment "l4"`,
+		"type filter hook prerouting priority mangle; policy accept;",
+		`iifname "wg0" ct state new ip saddr @l3v4 counter drop comment "l3"`,
+		`iifname "wg0" ct state new ip6 saddr @l4v6 counter drop comment "l4"`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in\n%s", want, s)
@@ -189,5 +190,68 @@ func TestFirewallErrorReported(t *testing.T) {
 	m.Refresh(context.Background(), true)
 	if st := m.Status(); st.Error == "" || st.Applied != 0 {
 		t.Fatalf("status %+v", st)
+	}
+}
+
+// Only new connections from listed networks are dropped: replies to connections
+// the server opened itself (outgoing mail) must pass.
+func TestScriptDropsOnlyNewConnections(t *testing.T) {
+	s := Script("wg0", []Set{{ID: 3, V4: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}}})
+	if !strings.Contains(s, "priority mangle;") || strings.Contains(s, "priority raw") ||
+		!strings.Contains(s, `iifname "wg0" ct state new ip saddr @l3v4 counter drop comment "l3"`) {
+		t.Fatalf("script\n%s", s)
+	}
+}
+
+func TestCountersNotDoubledWhenApplyFails(t *testing.T) {
+	body := "203.0.113.0/24\n"
+	m, st, fw := setup(t, &body)
+	m.Refresh(context.Background(), true)
+	id := mustLists(st)[3].ID
+	fw.err = io.ErrUnexpectedEOF
+	fw.counters = map[int64]uint64{id: 5}
+	m.Rebuild(context.Background())
+	m.Rebuild(context.Background())
+	if l := mustLists(st)[3]; l.Dropped != 0 {
+		t.Fatalf("counted while the table stayed: %d", l.Dropped)
+	}
+	fw.err = nil
+	m.Rebuild(context.Background())
+	if l := mustLists(st)[3]; l.Dropped != 5 {
+		t.Fatalf("dropped %d", l.Dropped)
+	}
+}
+
+func TestOversizedListRefused(t *testing.T) {
+	body := "203.0.113.0/24\n32.0.0.0/30\n"
+	m, st, _ := setup(t, &body)
+	m.MaxBytes = 20
+	m.Refresh(context.Background(), true)
+	l := mustLists(st)[3]
+	if l.Error == "" || l.Entries != 0 {
+		t.Fatalf("list %+v", l)
+	}
+}
+
+// A rebuild (after an allowlist change) does not wait for slow list fetches.
+func TestRebuildNotBlockedByFetch(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.Write([]byte("203.0.113.0/24\n"))
+	}))
+	defer srv.Close()
+	defer close(release)
+	body := "192.0.2.0/24\n"
+	m, st, _ := setup(t, &body)
+	st.AddBlocklist("slow", srv.URL+"/slow.txt")
+	go m.Refresh(context.Background(), true)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for i := 0; i < 50 && m.fetching.Load() == 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := m.Rebuild(ctx); err != nil {
+		t.Fatalf("rebuild waited for the fetch: %v", err)
 	}
 }

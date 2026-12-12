@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"cowguard/rules"
 	"cowguard/store"
@@ -120,14 +121,17 @@ func Script(iface string, sets []Set) string {
 		fmt.Fprintf(&b, "\tset l%dv4 { type ipv4_addr; flags interval; auto-merge;%s }\n", s.ID, elements(s.V4))
 		fmt.Fprintf(&b, "\tset l%dv6 { type ipv6_addr; flags interval; auto-merge;%s }\n", s.ID, elements(s.V6))
 	}
-	b.WriteString("\tchain pre {\n\t\ttype filter hook prerouting priority raw; policy accept;\n")
+	// mangle priority runs after connection tracking (and before Docker's DNAT), so
+	// "ct state new" drops only connections opened from a listed network; replies to
+	// connections this server opened, such as outgoing mail, still pass
+	b.WriteString("\tchain pre {\n\t\ttype filter hook prerouting priority mangle; policy accept;\n")
 	in := ""
 	if iface != "" {
 		in = fmt.Sprintf("iifname %q ", iface)
 	}
 	for _, s := range sets {
-		fmt.Fprintf(&b, "\t\t%sip saddr @l%dv4 counter drop comment \"l%d\"\n", in, s.ID, s.ID)
-		fmt.Fprintf(&b, "\t\t%sip6 saddr @l%dv6 counter drop comment \"l%d\"\n", in, s.ID, s.ID)
+		fmt.Fprintf(&b, "\t\t%sct state new ip saddr @l%dv4 counter drop comment \"l%d\"\n", in, s.ID, s.ID)
+		fmt.Fprintf(&b, "\t\t%sct state new ip6 saddr @l%dv6 counter drop comment \"l%d\"\n", in, s.ID, s.ID)
 	}
 	b.WriteString("\t}\n}\n")
 	return b.String()
@@ -234,9 +238,13 @@ type Manager struct {
 	Now    func() int64
 	Log    *slog.Logger
 
-	mu     sync.Mutex // one refresh or rebuild at a time
-	smu    sync.Mutex
-	status Status
+	MaxBytes int64 // largest list accepted; 0: 64 MiB
+
+	fetchMu  sync.Mutex   // one round of fetching at a time
+	fetching atomic.Int32 // fetches under way (tests)
+	mu       sync.Mutex   // one rebuild of the table at a time
+	smu      sync.Mutex
+	status   Status
 }
 
 func (m *Manager) Status() Status {
@@ -278,7 +286,11 @@ func (m *Manager) fetch(ctx context.Context, url string) ([]netip.Prefix, error)
 	if res.StatusCode != 200 {
 		return nil, fmt.Errorf("the server answered %s", res.Status)
 	}
-	ps, err := Parse(io.LimitReader(res.Body, 64<<20), MaxEntries)
+	max := m.MaxBytes
+	if max == 0 {
+		max = 64 << 20
+	}
+	ps, err := Parse(&capped{r: res.Body, left: max}, MaxEntries)
 	if err != nil {
 		return nil, err
 	}
@@ -292,8 +304,10 @@ func (m *Manager) fetch(ctx context.Context, url string) ([]netip.Prefix, error)
 // with force), then rewrites the firewall table. A failed fetch keeps the last
 // good copy and is retried after an hour.
 func (m *Manager) Refresh(ctx context.Context, force bool) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	// fetching can take minutes; it does not hold the table lock, so a rebuild
+	// after an allowlist change is not kept waiting
+	m.fetchMu.Lock()
+	defer m.fetchMu.Unlock()
 	ls, err := m.St.Blocklists()
 	if err != nil {
 		return err
@@ -308,7 +322,9 @@ func (m *Manager) Refresh(ctx context.Context, force bool) error {
 		if !force && !(stale && retry) {
 			continue
 		}
+		m.fetching.Add(1)
 		ps, err := m.fetch(ctx, l.URL)
+		m.fetching.Add(-1)
 		if err != nil {
 			m.Log.Warn("blocklist", "list", l.Name, "err", err)
 			m.St.SaveBlocklistError(l.ID, now, err.Error())
@@ -323,7 +339,7 @@ func (m *Manager) Refresh(ctx context.Context, force bool) error {
 			return err
 		}
 	}
-	return m.rebuild(ctx)
+	return m.Rebuild(ctx)
 }
 
 // Rebuild rewrites the firewall table from the stored copies, e.g. after a list
@@ -371,16 +387,40 @@ func (m *Manager) rebuild(ctx context.Context) error {
 		total += len(s.V4) + len(s.V6)
 		sets = append(sets, s)
 	}
-	// keep the counts of the table that is about to be replaced
-	if c, err := m.FW.Counters(); err == nil {
-		m.St.AddDropped(c)
-	}
+	// the counts of the table that is about to be replaced; kept only once it is
+	counts, cerr := m.FW.Counters()
 	if err := m.FW.Apply(Script(m.Iface, sets)); err != nil {
 		st := m.Status()
 		st.Error = "cowguard can't change the firewall (does the container have the NET_ADMIN capability?): " + err.Error()
 		m.setStatus(st)
 		return err
 	}
+	if cerr == nil {
+		m.St.AddDropped(counts)
+	}
 	m.setStatus(Status{Applied: m.Now(), Entries: total})
 	return nil
+}
+
+// capped reads at most left bytes and fails past that, so a cut-off list is
+// never taken for a whole one (its last line could become a much wider network).
+type capped struct {
+	r    io.Reader
+	left int64
+}
+
+func (c *capped) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		var one [1]byte
+		if n, _ := c.r.Read(one[:]); n > 0 {
+			return 0, fmt.Errorf("the list is larger than the limit")
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.r.Read(p)
+	c.left -= int64(n)
+	return n, err
 }

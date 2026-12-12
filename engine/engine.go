@@ -133,7 +133,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	for _, d := range ds {
 		d.Applied = !st.DryRun
 		if d.Applied {
-			b := &store.Ban{Network: d.Network, Source: "rule", Rule: d.Rule, Reason: d.Reason, Created: now, Active: true, EvidenceIDs: d.EvidenceIDs, Strikes: 1}
+			b := &store.Ban{Network: d.Network, Source: "rule", Rule: d.Rule, Reason: d.Reason, Created: now, Started: now, Active: true, EvidenceIDs: d.EvidenceIDs, Strikes: 1}
 			if old, _ := e.st.BanByNetwork(d.Network); old != nil {
 				b.Note = old.Note
 				if old.Source == "rule" {
@@ -383,7 +383,7 @@ func key(raw string) string {
 	return raw
 }
 
-// banEnd returns when a rule ban on step b.Strikes ends, counted from b.Created:
+// banEnd returns when a rule ban on step b.Strikes ends, counted from when the step started:
 // nil for good (the third step, escalation off, or a ban that is not a rule ban).
 func banEnd(st store.Settings, b *store.Ban) *int64 {
 	if !st.Escalate || b.Source != "rule" {
@@ -398,7 +398,11 @@ func banEnd(st store.Settings, b *store.Ban) *int64 {
 	default:
 		return nil
 	}
-	end := b.Created + int64(d)*86400
+	start := b.Started
+	if start == 0 {
+		start = b.Created
+	}
+	end := start + int64(d)*86400
 	return &end
 }
 
@@ -422,10 +426,13 @@ func (e *Engine) applyBanLengths(all bool) error {
 		return err
 	}
 	for _, b := range act {
-		if b.Source != "rule" || (b.Strikes > 0 && !all) {
+		if b.Source != "rule" || b.HandSet || (b.Strikes > 0 && !all) {
 			continue
 		}
 		if b.Strikes == 0 {
+			// made before ban lengths existed: the first step starts now, so an
+			// upgrade never lifts an old ban by itself
+			b.Started = e.Now()
 			b.Strikes = 1
 			if b.Rule == "R2" {
 				b.Strikes = 2

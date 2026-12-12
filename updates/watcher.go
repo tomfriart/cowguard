@@ -49,13 +49,16 @@ func (w *Watcher) Check(ctx context.Context) Status {
 	rel, adv, err := w.Checker.Fetch(ctx)
 	var s Status
 	switch {
-	case err != nil:
+	case err != nil && rel == nil:
 		s = Status{Installed: installed, Level: "unknown", Behind: []Release{}, Advisories: []Advisory{}, Checked: now,
 			Message: "cowguard couldn't check for mailcow updates.", Error: err.Error()}
 	default:
 		s = Assess(installed, rel, adv, now, set.RemindDays)
 		if ierr != nil {
 			s.Error = ierr.Error()
+		}
+		if err != nil { // releases came, the advisories did not: reminders still work
+			s.Error = err.Error()
 		}
 	}
 	w.mu.Lock()
@@ -83,9 +86,6 @@ func (w *Watcher) alert(ctx context.Context, s Status) {
 	if !cfg.Configured() {
 		return
 	}
-	if done, _ := w.St.Get("notified:" + s.Key); done != "" {
-		return
-	}
 	link := ""
 	if len(s.Advisories) > 0 {
 		link = s.Advisories[0].URL
@@ -93,9 +93,26 @@ func (w *Watcher) alert(ctx context.Context, s Status) {
 		link = s.Behind[len(s.Behind)-1].URL
 	}
 	m := notify.Message{Title: title, Text: s.Message, Link: link, Urgent: s.Level == "urgent"}
-	if err := notify.Send(ctx, w.Client, cfg, m); err != nil {
-		w.Log.Warn("alert", "err", err)
-		return // try again at the next check
+	// each channel on its own: one that fails is tried again at the next check,
+	// without repeating the alert on the one that worked
+	for _, ch := range []struct {
+		name string
+		cfg  notify.Config
+	}{
+		{"ntfy", notify.Config{NtfyURL: cfg.NtfyURL, NtfyToken: cfg.NtfyToken}},
+		{"discord", notify.Config{DiscordURL: cfg.DiscordURL}},
+	} {
+		key := "notified:" + ch.name + ":" + s.Key
+		if !ch.cfg.Configured() {
+			continue
+		}
+		if done, _ := w.St.Get(key); done != "" {
+			continue
+		}
+		if err := notify.Send(ctx, w.Client, ch.cfg, m); err != nil {
+			w.Log.Warn("alert", "channel", ch.name, "err", err)
+			continue
+		}
+		w.St.Put(key, "1")
 	}
-	w.St.Put("notified:"+s.Key, "1")
 }

@@ -75,3 +75,35 @@ func TestWatcherGitHubDown(t *testing.T) {
 		t.Fatalf("status %+v", s)
 	}
 }
+
+// One broken channel must not make the working one repeat the alert.
+func TestWatcherBrokenChannelDoesNotRepeat(t *testing.T) {
+	w, pushes, st := watcher(t, "2026-11b")
+	c := NotifyConfig(st)
+	c.DiscordURL = "http://127.0.0.1:1/api/webhooks/1/a"
+	b, _ := json.Marshal(c)
+	st.Put("notify", string(b))
+	w.Check(context.Background())
+	w.Check(context.Background())
+	if *pushes != 1 {
+		t.Fatalf("ntfy got %d pushes", *pushes)
+	}
+}
+
+// When the advisories can't be read, releases still give reminders.
+func TestWatcherAdvisoriesDown(t *testing.T) {
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/releases") {
+			w.Write([]byte(`[{"tag_name":"2026-12","published_at":"2026-12-01T10:00:00Z"}]`))
+			return
+		}
+		http.Error(w, "rate limited", 403)
+	}))
+	defer gh.Close()
+	w, _, _ := watcher(t, "2026-11b")
+	w.Checker = &Checker{API: gh.URL, Client: gh.Client()}
+	s := w.Check(context.Background())
+	if s.Level != "reminder" || s.Error == "" {
+		t.Fatalf("status %+v", s)
+	}
+}

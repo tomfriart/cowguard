@@ -86,7 +86,7 @@ func post(cl *http.Client, req *http.Request) error {
 
 // Ntfy publishes m to the ntfy topic.
 func Ntfy(ctx context.Context, cl *http.Client, c Config, m Message) error {
-	req, err := http.NewRequestWithContext(ctx, "POST", c.NtfyURL, strings.NewReader(m.Text))
+	req, err := http.NewRequestWithContext(ctx, "POST", c.NtfyURL, strings.NewReader(shorten(m.Text, 3500)))
 	if err != nil {
 		return err
 	}
@@ -106,10 +106,12 @@ func Ntfy(ctx context.Context, cl *http.Client, c Config, m Message) error {
 
 // Discord posts m to the webhook.
 func Discord(ctx context.Context, cl *http.Client, c Config, m Message) error {
-	content := "**" + m.Title + "**\n" + m.Text
+	tail := ""
 	if m.Link != "" {
-		content += "\n" + m.Link
+		tail = "\n" + m.Link
 	}
+	// Discord refuses content over 2000 characters
+	content := shorten("**"+m.Title+"**\n"+m.Text, 1900-len([]rune(tail))) + tail
 	body, _ := json.Marshal(map[string]any{"content": content, "allowed_mentions": map[string]any{"parse": []string{}}})
 	req, err := http.NewRequestWithContext(ctx, "POST", c.DiscordURL, bytes.NewReader(body))
 	if err != nil {
@@ -117,4 +119,13 @@ func Discord(ctx context.Context, cl *http.Client, c Config, m Message) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	return post(cl, req)
+}
+
+// shorten cuts s to at most n characters, marking the cut.
+func shorten(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
 }

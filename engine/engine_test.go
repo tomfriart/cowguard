@@ -374,23 +374,25 @@ func TestEscalationOffKeepsBansForGood(t *testing.T) {
 	}
 }
 
-// Rule bans from before 1.1 get their first step, counted from when they were made.
+// Rule bans from before 1.1 get their first step, counted from the upgrade: a ban
+// older than 90 days must not be lifted by the upgrade itself.
 func TestExistingRuleBansGetEndDates(t *testing.T) {
 	v := setup(t, false)
 	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "R1", Created: 1000, Active: true})
 	v.st.PutBan(&store.Ban{Network: "192.0.2.0/24", Source: "rule", Rule: "R2", Created: 1000, Active: true})
 	v.st.PutBan(&store.Ban{Network: "198.51.100.7/32", Source: "manual", Created: 1000, Active: true})
 	v.st.PutBan(&store.Ban{Network: "198.18.0.0/24", Source: "mailcow", Created: 1000, Active: true})
-	v.at(2000)
+	up := 1000 + 400*days
+	v.at(up)
 	if err := v.e.Reconcile(v.ctx); err != nil {
 		t.Fatal(err)
 	}
 	r1, _ := v.st.BanByNetwork("203.0.113.42/32")
 	r2, _ := v.st.BanByNetwork("192.0.2.0/24")
-	if r1.Strikes != 1 || r1.Expires == nil || *r1.Expires != 1000+90*days {
+	if !r1.Active || r1.Strikes != 1 || r1.Expires == nil || *r1.Expires != up+90*days {
 		t.Fatalf("R1 %+v", r1)
 	}
-	if r2.Strikes != 2 || r2.Expires == nil || *r2.Expires != 1000+365*days {
+	if !r2.Active || r2.Strikes != 2 || r2.Expires == nil || *r2.Expires != up+365*days {
 		t.Fatalf("R2 %+v", r2)
 	}
 	for _, n := range []string{"198.51.100.7/32", "198.18.0.0/24"} {

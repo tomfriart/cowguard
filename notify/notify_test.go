@@ -75,3 +75,15 @@ func TestValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscordShortensLongAlerts(t *testing.T) {
+	s, calls := server(t, 204)
+	Send(context.Background(), s.Client(), Config{DiscordURL: s.URL + "/api/webhooks/1/a"}, Message{Title: "T", Text: strings.Repeat("x", 5000)})
+	var m struct {
+		Content string `json:"content"`
+	}
+	json.Unmarshal([]byte((*calls)[0].body), &m)
+	if n := len([]rune(m.Content)); n > 2000 || n < 1500 {
+		t.Fatalf("content is %d characters", n)
+	}
+}

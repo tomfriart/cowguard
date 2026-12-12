@@ -32,6 +32,10 @@ type Ban struct {
 	Cleared bool `json:"-"`
 	// Strikes: which step of the escalating ban lengths a rule ban is on (0: none)
 	Strikes int `json:"strikes,omitempty"`
+	// Started: when the current step began (its end date counts from here; 0: Created)
+	Started int64 `json:"-"`
+	// HandSet: the owner set the end date; changing the ban lengths leaves it alone
+	HandSet bool `json:"-"`
 }
 
 type Settings struct {
@@ -116,6 +120,8 @@ func Open(path string) (*Store, error) {
 	// rows from before 1.0.2 were all mirrored into mailcow by cowguard
 	db.Exec(`ALTER TABLE allow ADD COLUMN ours INTEGER NOT NULL DEFAULT 1`)
 	db.Exec(`ALTER TABLE bans ADD COLUMN strikes INTEGER NOT NULL DEFAULT 0`)
+	db.Exec(`ALTER TABLE bans ADD COLUMN started INTEGER NOT NULL DEFAULT 0`)
+	db.Exec(`ALTER TABLE bans ADD COLUMN handset INTEGER NOT NULL DEFAULT 0`)
 	for _, b := range DefaultBlocklists {
 		db.Exec(`INSERT OR IGNORE INTO blocklists(name,url,on_,builtin) VALUES(?,?,1,1)`, b.Name, b.URL)
 	}
@@ -297,18 +303,19 @@ func v4Range(p netip.Prefix) (int64, int64) {
 	return lo, lo + size - 1
 }
 
-const banCols = `id,network,source,rule,reason,note,created,expires,active,unbanned,evidence,cleared,strikes`
+const banCols = `id,network,source,rule,reason,note,created,expires,active,unbanned,evidence,cleared,strikes,started,handset`
 
 func scanBan(sc interface{ Scan(...any) error }) (Ban, error) {
 	var b Ban
 	var exp, unb sql.NullInt64
-	var active, cleared int
+	var active, cleared, handset int
 	var ev string
-	if err := sc.Scan(&b.ID, &b.Network, &b.Source, &b.Rule, &b.Reason, &b.Note, &b.Created, &exp, &active, &unb, &ev, &cleared, &b.Strikes); err != nil {
+	if err := sc.Scan(&b.ID, &b.Network, &b.Source, &b.Rule, &b.Reason, &b.Note, &b.Created, &exp, &active, &unb, &ev, &cleared, &b.Strikes, &b.Started, &handset); err != nil {
 		return b, err
 	}
 	b.Active = active == 1
 	b.Cleared = cleared == 1
+	b.HandSet = handset == 1
 	if exp.Valid {
 		b.Expires = &exp.Int64
 	}
@@ -363,10 +370,15 @@ func (s *Store) PutBan(b *Ban) error {
 	if b.Cleared && !b.Active {
 		cleared = 1
 	}
-	err := s.db.QueryRow(`INSERT INTO bans(network,source,rule,reason,note,created,expires,active,unbanned,evidence,cleared,strikes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+	handset := 0
+	if b.HandSet {
+		handset = 1
+	}
+	err := s.db.QueryRow(`INSERT INTO bans(network,source,rule,reason,note,created,expires,active,unbanned,evidence,cleared,strikes,started,handset) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	  ON CONFLICT(network) DO UPDATE SET source=excluded.source, rule=excluded.rule, reason=excluded.reason, note=excluded.note,
-	  created=excluded.created, expires=excluded.expires, active=excluded.active, unbanned=excluded.unbanned, evidence=excluded.evidence, cleared=excluded.cleared, strikes=excluded.strikes
-	  RETURNING id`, b.Network, b.Source, b.Rule, b.Reason, b.Note, b.Created, b.Expires, active, b.Unbanned, string(ev), cleared, b.Strikes).Scan(&b.ID)
+	  created=excluded.created, expires=excluded.expires, active=excluded.active, unbanned=excluded.unbanned, evidence=excluded.evidence, cleared=excluded.cleared, strikes=excluded.strikes,
+	  started=excluded.started, handset=excluded.handset
+	  RETURNING id`, b.Network, b.Source, b.Rule, b.Reason, b.Note, b.Created, b.Expires, active, b.Unbanned, string(ev), cleared, b.Strikes, b.Started, handset).Scan(&b.ID)
 	return err
 }
 

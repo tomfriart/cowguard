@@ -464,3 +464,17 @@ func TestBanLengthSettings(t *testing.T) {
 		}
 	}
 }
+
+// An end date the owner set by hand stays when the ban lengths change.
+func TestBanLengthsKeepHandSetEndDates(t *testing.T) {
+	v := setup(t)
+	exp := now() + 10*86400
+	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "R1", Created: now(), Started: now(), Expires: &exp, Active: true, Strikes: 1})
+	if w := v.do("PUT", "/api/bans", `{"network":"203.0.113.42/32","expires":null}`, lan, nil); w.Code != 200 {
+		t.Fatalf("edit got %d %s", w.Code, w.Body)
+	}
+	v.do("PUT", "/api/settings", `{"firstDays":30}`, lan, nil)
+	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); b.Expires != nil {
+		t.Fatalf("hand-set 'for good' overwritten: %+v", b)
+	}
+}

@@ -398,6 +398,9 @@ func (s *Server) editBan(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, n+" is not banned by cowguard")
 		return
 	}
+	if !sameTime(b.Expires, req.Expires) {
+		b.HandSet = true // the owner chose this end date; ban length changes leave it
+	}
 	b.Expires, b.Note = req.Expires, req.Note
 	if req.Widen {
 		p, _ := store.ParsePrefix(n)
@@ -684,4 +687,11 @@ func (s *Server) mailcowStatus() any {
 		return st
 	}
 	return nil
+}
+
+func sameTime(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
