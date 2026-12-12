@@ -15,7 +15,7 @@ func TestClient(t *testing.T) {
 	ctx := context.Background()
 	mr.Lpush("NETFILTER_LOG", `{"time":1,"message":"old"}`)
 	mr.Lpush("NETFILTER_LOG", `{"time":2,"message":"new"}`)
-	got, err := c.ReadLog(ctx, 10)
+	got, err := c.ReadLog(ctx, 0, 10)
 	if err != nil || !reflect.DeepEqual(got, []string{`{"time":2,"message":"new"}`, `{"time":1,"message":"old"}`}) {
 		t.Fatalf("log %v %v", got, err)
 	}

@@ -34,14 +34,6 @@ type pardon struct {
 	at  int64
 }
 
-func addr(ip string) (netip.Addr, bool) {
-	p, err := store.ParsePrefix(ip)
-	if err != nil {
-		return netip.Addr{}, false
-	}
-	return p.Addr(), true
-}
-
 func single(a netip.Addr) netip.Prefix { return netip.PrefixFrom(a, a.BitLen()) }
 
 // pardonedAt returns the latest unban time of an inactive ban overlapping p.
@@ -49,6 +41,17 @@ func (e *evaluator) pardonedAt(p netip.Prefix) int64 {
 	var at int64
 	for _, x := range e.pardons {
 		if x.pfx.Overlaps(p) && x.at > at {
+			at = x.at
+		}
+	}
+	return at
+}
+
+// pardonedWhole returns the latest unban time of an inactive ban covering all of p.
+func (e *evaluator) pardonedWhole(p netip.Prefix) int64 {
+	var at int64
+	for _, x := range e.pardons {
+		if x.pfx.Bits() <= p.Bits() && x.pfx.Contains(p.Addr()) && x.at > at {
 			at = x.at
 		}
 	}
@@ -91,11 +94,16 @@ func Evaluate(in Input) []store.Decision {
 	attByAddr := map[netip.Addr][]store.StoredEvent{}
 	var order []netip.Prefix
 	for _, ev := range evs {
-		a, ok := addr(ev.IP)
-		if !ok {
+		p, err := store.ParsePrefix(ev.IP)
+		if err != nil {
 			continue
 		}
-		p := single(a)
+		a := p.Addr()
+		if ev.Kind == nflog.Attempt {
+			p = single(a)
+		}
+		// a ban event keeps the network netfilter banned: a /64 for IPv6 by default,
+		// and wider than /32 when IPV4_NETBAN_SIZE is set lower
 		if ev.Time <= e.pardonedAt(p) {
 			continue
 		}
@@ -138,12 +146,12 @@ func Evaluate(in Input) []store.Decision {
 	groups := map[netip.Prefix]*group{}
 	var gorder []netip.Prefix
 	for _, p := range order {
-		if !p.Addr().Is4() {
+		if !p.Addr().Is4() || p.Bits() <= 24 {
 			continue
 		}
 		g24 := netip.PrefixFrom(p.Addr(), 24).Masked()
 		for _, ev := range bansByNet[p] {
-			if ev.Time < since || ev.Time <= e.pardonedAt(g24) {
+			if ev.Time < since || ev.Time <= e.pardonedWhole(g24) {
 				continue
 			}
 			g := groups[g24]
@@ -168,7 +176,7 @@ func Evaluate(in Input) []store.Decision {
 		b := bansByNet[p]
 		if st.R1Bans > 0 && len(b) >= st.R1Bans {
 			reason := fmt.Sprintf("banned %d times by netfilter", len(b))
-			if rl := ruleList(attByAddr[p.Addr()], in.RulesSeen[p.Addr().String()]); rl != "" {
+			if rl := ruleList(within(p, attByAddr, in.RulesSeen)); rl != "" {
 				reason += " (rule " + rl + ")"
 			}
 			add(p, "R1", reason, b)
@@ -224,4 +232,24 @@ func ruleList(at []store.StoredEvent, history []int) string {
 		s[i] = strconv.Itoa(r)
 	}
 	return strings.Join(s, ", ")
+}
+
+// within gathers the attempts and the rule history of every address inside p.
+func within(p netip.Prefix, att map[netip.Addr][]store.StoredEvent, seen map[string][]int) ([]store.StoredEvent, []int) {
+	if p.IsSingleIP() {
+		return att[p.Addr()], seen[p.Addr().String()]
+	}
+	var evs []store.StoredEvent
+	var hist []int
+	for a, x := range att {
+		if p.Contains(a) {
+			evs = append(evs, x...)
+		}
+	}
+	for s, h := range seen {
+		if a, err := netip.ParseAddr(s); err == nil && p.Contains(a) {
+			hist = append(hist, h...)
+		}
+	}
+	return evs, hist
 }

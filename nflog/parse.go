@@ -28,6 +28,9 @@ type Event struct {
 	Raw     string `json:"raw,omitempty"` // the original log line that matched
 	Message string `json:"message"`
 	Minutes int    `json:"minutes,omitempty"`
+	// Seq numbers identical entries (same time and message) from the oldest, so a
+	// burst of repeated lines in one second is kept as separate events.
+	Seq int `json:"-"`
 }
 
 var (

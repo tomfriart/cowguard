@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,25 +37,58 @@ func New(st *store.Store, mc *mailcow.Client, log *slog.Logger) *Engine {
 func (e *Engine) Lock()   { e.mu.Lock() }
 func (e *Engine) Unlock() { e.mu.Unlock() }
 
-// Collect copies new NETFILTER_LOG entries into the store.
+const (
+	logCap   = 10000 // mailcow trims NETFILTER_LOG to this many entries
+	logPage  = 1000
+	logSlack = 5 // seconds; entries are pushed in time order, give or take this much
+)
+
+// Collect copies new NETFILTER_LOG entries into the store. It reads back from the
+// newest entry until it reaches entries older than the newest one stored, so
+// nothing is skipped after downtime or a flood, and numbers repeated identical
+// entries so that a burst of the same line in one second counts every attempt.
 func (e *Engine) Collect(ctx context.Context) (int, error) {
-	n := int64(500)
-	if old, err := e.st.Events(store.EventQuery{Limit: 1}); err == nil && len(old) == 0 {
-		n = 10000
-	}
-	lines, err := e.mc.ReadLog(ctx, n)
-	if err != nil {
+	cutoff := int64(-1 << 62) // empty store: read the whole list
+	if last, err := e.st.Events(store.EventQuery{Limit: 1}); err != nil {
 		return 0, err
+	} else if len(last) == 1 {
+		cutoff = last[0].Time - logSlack
 	}
-	evs := make([]nflog.Event, 0, len(lines))
-	for i := len(lines) - 1; i >= 0; i-- { // oldest first
-		ev, err := nflog.Parse(lines[i])
+	var evs []nflog.Event // newest first
+	for from := int64(0); from < logCap; from += logPage {
+		lines, err := e.mc.ReadLog(ctx, from, logPage)
 		if err != nil {
-			continue
+			return 0, err
 		}
-		evs = append(evs, ev)
+		reached := false
+		for _, l := range lines {
+			ev, err := nflog.Parse(l)
+			if err != nil {
+				continue
+			}
+			evs = append(evs, ev)
+			reached = reached || ev.Time < cutoff
+		}
+		if reached || len(lines) < logPage {
+			break
+		}
 	}
-	return e.st.AddEvents(evs)
+	// oldest first, numbering identical entries from the oldest: entries that were
+	// stored earlier keep their number, so only new repeats are added
+	type key struct {
+		t int64
+		m string
+	}
+	seen := map[key]int{}
+	out := make([]nflog.Event, 0, len(evs))
+	for i := len(evs) - 1; i >= 0; i-- {
+		ev := evs[i]
+		k := key{ev.Time, ev.Message}
+		ev.Seq = seen[k]
+		seen[k]++
+		out = append(out, ev)
+	}
+	return e.st.AddEvents(out)
 }
 
 // Evaluate runs the rules. New decisions are stored; outside dry run they become bans.
@@ -134,13 +168,11 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 		return err
 	}
 	perm, _ := e.mc.PermBanTimes(ctx)
-	inRedis := map[string]string{} // normalized → field as stored
+	// normalized network → every field spelling it in mailcow ("1.2.3.4" and "1.2.3.4/32")
+	inRedis := map[string][]string{}
 	for _, raw := range deny {
-		n, err := rules.Normalize(raw)
-		if err != nil {
-			n = raw
-		}
-		inRedis[n] = raw
+		n := key(raw)
+		inRedis[n] = append(inRedis[n], raw)
 	}
 
 	// expire
@@ -158,14 +190,17 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 	}
 
 	// import entries made in mailcow; remove the ones cowguard unbanned
-	for n, raw := range inRedis {
+	for n, raws := range inRedis {
 		b, err := e.st.BanByNetwork(n)
 		if err != nil {
 			return err
 		}
 		switch {
 		case b == nil:
-			created := perm[raw]
+			var created int64
+			for _, raw := range raws {
+				created = max(created, perm[raw])
+			}
 			if created == 0 {
 				created = now
 			}
@@ -175,8 +210,10 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 			e.log.Info("imported", "network", n)
 		case !b.Active && !b.Cleared:
 			// unbanned or expired in cowguard: remove it from mailcow once
-			if err := e.mc.SetDeny(ctx, raw, false); err != nil {
-				return err
+			for _, raw := range raws {
+				if err := e.mc.SetDeny(ctx, raw, false); err != nil {
+					return err
+				}
 			}
 			if err := e.st.MarkCleared(n); err != nil {
 				return err
@@ -222,9 +259,28 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	mcAllow, err := e.mc.Allowlist(ctx)
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for _, raw := range mcAllow {
+		have[key(raw)] = true
+	}
 	for _, a := range entries {
-		if err := e.mc.SetAllow(ctx, a.Network, a.On); err != nil {
-			return err
+		switch {
+		case a.On && !have[key(a.Network)]:
+			if err := e.mc.SetAllow(ctx, a.Network, true); err != nil {
+				return err
+			}
+			if err := e.st.MarkAllowOurs(a.Network); err != nil {
+				return err
+			}
+		case !a.On && a.Ours:
+			// only remove what cowguard put there; an entry made in mailcow stays
+			if err := e.mc.SetAllow(ctx, a.Network, false); err != nil {
+				return err
+			}
 		}
 		if !a.On {
 			if err := e.st.DeleteAllow(a.Network); err != nil {
@@ -301,4 +357,16 @@ func (e *Engine) LastCheck() (int64, int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.lastCheck, e.lastNew
+}
+
+// key names a mailcow list field the way cowguard stores networks. Networks wider
+// than cowguard accepts for new bans are still parsed, so they can be unbanned.
+func key(raw string) string {
+	if n, err := rules.Normalize(raw); err == nil {
+		return n
+	}
+	if p, err := store.ParsePrefix(strings.TrimSpace(raw)); err == nil {
+		return p.String()
+	}
+	return raw
 }

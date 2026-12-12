@@ -23,9 +23,10 @@ func New(addr, pass string) *Client {
 
 func (c *Client) Ping(ctx context.Context) error { return c.r.Ping(ctx).Err() }
 
-// ReadLog returns the newest n NETFILTER_LOG entries, newest first.
-func (c *Client) ReadLog(ctx context.Context, n int64) ([]string, error) {
-	return c.r.LRange(ctx, "NETFILTER_LOG", 0, n-1).Result()
+// ReadLog returns up to n NETFILTER_LOG entries starting at position from
+// (0 is the newest), newest first.
+func (c *Client) ReadLog(ctx context.Context, from, n int64) ([]string, error) {
+	return c.r.LRange(ctx, "NETFILTER_LOG", from, from+n-1).Result()
 }
 
 func (c *Client) keys(ctx context.Context, key string) ([]string, error) {

@@ -68,18 +68,24 @@ type AllowEntry struct {
 	Network string `json:"network"`
 	Note    string `json:"note"`
 	On      bool   `json:"on"`
+	// Ours: cowguard wrote this entry into mailcow (it was not there already)
+	Ours bool `json:"-"`
 }
 
-const schema = `
+const eventsSchema = `
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, time INTEGER, kind TEXT, ip TEXT, addr TEXT, ipnum INTEGER,
-  rule INTEGER, service TEXT, user TEXT, raw TEXT, message TEXT, minutes INTEGER, UNIQUE(time, message));
+  rule INTEGER, service TEXT, user TEXT, raw TEXT, message TEXT, minutes INTEGER, seq INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(time, message, seq));
 CREATE INDEX IF NOT EXISTS events_time ON events(time);
 CREATE INDEX IF NOT EXISTS events_ipnum ON events(ipnum);
 CREATE INDEX IF NOT EXISTS events_addr ON events(addr);
+`
+
+const schema = `
 CREATE TABLE IF NOT EXISTS bans(id INTEGER PRIMARY KEY, network TEXT UNIQUE, source TEXT, rule TEXT, reason TEXT, note TEXT,
   created INTEGER, expires INTEGER, active INTEGER, unbanned INTEGER, evidence TEXT);
 CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, time INTEGER, network TEXT, rule TEXT, reason TEXT, evidence TEXT, applied INTEGER);
-CREATE TABLE IF NOT EXISTS allow(network TEXT PRIMARY KEY, note TEXT, on_ INTEGER);
+CREATE TABLE IF NOT EXISTS allow(network TEXT PRIMARY KEY, note TEXT, on_ INTEGER, ours INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), json TEXT);
 `
 
@@ -95,7 +101,49 @@ func Open(path string) (*Store, error) {
 	}
 	// added after the first release; fails harmlessly when the column exists
 	db.Exec(`ALTER TABLE bans ADD COLUMN cleared INTEGER NOT NULL DEFAULT 0`)
+	// rows from before 1.0.2 were all mirrored into mailcow by cowguard
+	db.Exec(`ALTER TABLE allow ADD COLUMN ours INTEGER NOT NULL DEFAULT 1`)
+	if err := migrateEvents(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(eventsSchema); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
+}
+
+// migrateEvents rebuilds a 1.0 events table, unique on (time, message), as one
+// unique on (time, message, seq). Event ids are kept, so ban evidence still points
+// at the right rows.
+func migrateEvents(db *sql.DB) error {
+	var def string
+	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='events'`).Scan(&def)
+	if err == sql.ErrNoRows || strings.Contains(def, "seq") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`ALTER TABLE events RENAME TO events_old`,
+		eventsSchema,
+		`INSERT INTO events(id,time,kind,ip,addr,ipnum,rule,service,user,raw,message,minutes,seq)
+		   SELECT id,time,kind,ip,addr,ipnum,rule,service,user,raw,message,minutes,0 FROM events_old`,
+		`DROP TABLE events_old`,
+		eventsSchema, // the indexes went with the old table
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -125,7 +173,7 @@ func (s *Store) AddEvents(evs []nflog.Event) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	st, err := tx.Prepare(`INSERT OR IGNORE INTO events(time,kind,ip,addr,ipnum,rule,service,user,raw,message,minutes) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+	st, err := tx.Prepare(`INSERT OR IGNORE INTO events(time,kind,ip,addr,ipnum,rule,service,user,raw,message,minutes,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return 0, err
 	}
@@ -135,7 +183,7 @@ func (s *Store) AddEvents(evs []nflog.Event) (int, error) {
 		if e.IP == "" {
 			addr = ""
 		}
-		r, err := st.Exec(e.Time, string(e.Kind), e.IP, addr, num, e.Rule, e.Service, e.User, e.Raw, e.Message, e.Minutes)
+		r, err := st.Exec(e.Time, string(e.Kind), e.IP, addr, num, e.Rule, e.Service, e.User, e.Raw, e.Message, e.Minutes, e.Seq)
 		if err != nil {
 			return 0, err
 		}
@@ -144,13 +192,6 @@ func (s *Store) AddEvents(evs []nflog.Event) (int, error) {
 		}
 	}
 	return added, tx.Commit()
-}
-
-// HasEvent reports whether an entry with this time and message is stored.
-func (s *Store) HasEvent(time int64, message string) (bool, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT count(*) FROM events WHERE time=? AND message=?`, time, message).Scan(&n)
-	return n > 0, err
 }
 
 func (s *Store) Events(q EventQuery) ([]StoredEvent, error) {
@@ -336,7 +377,7 @@ func (s *Store) Allowlist() ([]string, error) {
 
 // AllowEntries returns all allowlist rows, including those switched off but not yet removed from mailcow.
 func (s *Store) AllowEntries() ([]AllowEntry, error) {
-	rows, err := s.db.Query(`SELECT network,note,on_ FROM allow ORDER BY network`)
+	rows, err := s.db.Query(`SELECT network,note,on_,ours FROM allow ORDER BY network`)
 	if err != nil {
 		return nil, err
 	}
@@ -344,9 +385,9 @@ func (s *Store) AllowEntries() ([]AllowEntry, error) {
 	var out []AllowEntry
 	for rows.Next() {
 		var a AllowEntry
-		var on int
-		rows.Scan(&a.Network, &a.Note, &on)
-		a.On = on == 1
+		var on, ours int
+		rows.Scan(&a.Network, &a.Note, &on, &ours)
+		a.On, a.Ours = on == 1, ours == 1
 		out = append(out, a)
 	}
 	return out, rows.Err()
@@ -357,7 +398,7 @@ func (s *Store) SetAllow(network, note string, on bool) error {
 	if on {
 		v = 1
 	}
-	_, err := s.db.Exec(`INSERT INTO allow(network,note,on_) VALUES(?,?,?) ON CONFLICT(network) DO UPDATE SET on_=excluded.on_,
+	_, err := s.db.Exec(`INSERT INTO allow(network,note,on_,ours) VALUES(?,?,?,0) ON CONFLICT(network) DO UPDATE SET on_=excluded.on_,
 	  note=CASE WHEN excluded.note<>'' THEN excluded.note ELSE allow.note END`, network, note, v)
 	return err
 }
@@ -453,4 +494,10 @@ func (s *Store) RulesByAddr() (map[string][]int, error) {
 		out[a] = append(out[a], r)
 	}
 	return out, rows.Err()
+}
+
+// MarkAllowOurs records that cowguard wrote this allowlist entry into mailcow.
+func (s *Store) MarkAllowOurs(network string) error {
+	_, err := s.db.Exec(`UPDATE allow SET ours=1 WHERE network=?`, network)
+	return err
 }

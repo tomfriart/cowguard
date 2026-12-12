@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -221,6 +222,77 @@ func TestDeletedInMailcowIsUnbanned(t *testing.T) {
 		t.Fatalf("mailcow entry deleted in mailcow came back: %v", k)
 	}
 	if b, _ := v.st.BanByNetwork("198.18.10.0/24"); b.Active || b.Unbanned == nil {
+		t.Fatalf("ban %+v", b)
+	}
+}
+
+// A brute-force burst logs identical lines within one second; each is an attempt.
+func TestCollectKeepsRepeatedLines(t *testing.T) {
+	v := setup(t, true)
+	line := "203.0.113.42 matched rule id 3 (MAILCOWAUTH: Login failed for user a with service smtp from IP 203.0.113.42)"
+	for k := 0; k < 20; k++ {
+		v.log(100, line)
+	}
+	if n, err := v.e.Collect(v.ctx); err != nil || n != 20 {
+		t.Fatalf("first %d %v", n, err)
+	}
+	if n, _ := v.e.Collect(v.ctx); n != 0 {
+		t.Fatalf("again %d", n)
+	}
+	for k := 0; k < 5; k++ {
+		v.log(100, line)
+	}
+	if n, _ := v.e.Collect(v.ctx); n != 5 {
+		t.Fatalf("more in the same second %d", n)
+	}
+}
+
+// After downtime more than one poll's worth of lines waits in NETFILTER_LOG.
+func TestCollectCatchesUp(t *testing.T) {
+	v := setup(t, true)
+	v.log(100, "Banning 203.0.113.1/32 for 30 minutes")
+	v.e.Collect(v.ctx)
+	for k := 0; k < 3000; k++ {
+		v.log(int64(200+k), fmt.Sprintf("Banning 198.18.%d.%d/32 for 30 minutes", k/250, k%250))
+	}
+	if n, err := v.e.Collect(v.ctx); err != nil || n != 3000 {
+		t.Fatalf("got %d %v", n, err)
+	}
+}
+
+// mailcow may hold one network in two spellings; an unban removes both.
+func TestUnbanRemovesEverySpelling(t *testing.T) {
+	v := setup(t, false)
+	v.mr.HSet("F2B_BLACKLIST", "198.51.100.9", "1")
+	v.mr.HSet("F2B_BLACKLIST", "198.51.100.9/32", "1")
+	v.e.Reconcile(v.ctx)
+	v.st.Unban("198.51.100.9/32", 5)
+	v.e.Reconcile(v.ctx)
+	if k, _ := v.mr.HKeys("F2B_BLACKLIST"); len(k) != 0 {
+		t.Fatalf("still in denylist: %v", k)
+	}
+}
+
+// Entries that were in mailcow's whitelist first stay there when cowguard's entry goes.
+func TestAllowRemovalKeepsMailcowEntry(t *testing.T) {
+	v := setup(t, true)
+	v.mr.HSet("F2B_WHITELIST", "198.51.100.5/32", "1")
+	v.st.SetAllow("198.51.100.5/32", "relay", true)
+	v.e.Reconcile(v.ctx)
+	v.st.SetAllow("198.51.100.5/32", "", false)
+	v.e.Reconcile(v.ctx)
+	if v.mr.HGet("F2B_WHITELIST", "198.51.100.5/32") != "1" {
+		t.Fatal("mailcow's own whitelist entry was deleted")
+	}
+}
+
+// Wide networks added in mailcow are imported in a form the page can unban.
+func TestWideMailcowEntryImported(t *testing.T) {
+	v := setup(t, false)
+	v.mr.HSet("F2B_BLACKLIST", "45.0.0.0/8", "1")
+	v.e.Reconcile(v.ctx)
+	b, _ := v.st.BanByNetwork("45.0.0.0/8")
+	if b == nil || !b.Active {
 		t.Fatalf("ban %+v", b)
 	}
 }

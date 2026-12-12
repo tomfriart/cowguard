@@ -208,3 +208,36 @@ func TestSetProtected(t *testing.T) {
 		t.Fatal("ipv6 entry ignored")
 	}
 }
+
+// mailcow bans IPv6 attackers as a /64 (IPV6_NETBAN_SIZE) and logs that prefix.
+func TestNetbanPrefixKept(t *testing.T) {
+	a := att(now-3*day, "2001:db8:1:2::abcd", 3)
+	ds := Evaluate(in(a, ban(now-2*day, "2001:db8:1:2::/64"), ban(now-day, "2001:db8:1:2::/64")))
+	if got := nets(ds); !reflect.DeepEqual(got, []string{"R1 2001:db8:1:2::/64"}) {
+		t.Fatalf("got %v", got)
+	}
+	if ds[0].Reason != "banned 2 times by netfilter (rule 3)" {
+		t.Fatalf("reason %q", ds[0].Reason)
+	}
+	// IPV4_NETBAN_SIZE 24: the logged /24 is banned by R1, and R2 does not count it as one address
+	ds = Evaluate(in(ban(now-2*day, "198.51.100.0/24"), ban(now-day, "198.51.100.0/24")))
+	if got := nets(ds); !reflect.DeepEqual(got, []string{"R1 198.51.100.0/24"}) {
+		t.Fatalf("v4 got %v", got)
+	}
+}
+
+// Unbanning one address must not wipe the R2 evidence of its neighbours.
+func TestR2PardonOnlyOwnAddress(t *testing.T) {
+	evs := []store.StoredEvent{ban(now-5*day, "192.0.2.1/32"), ban(now-4*day, "192.0.2.2/32"), ban(now-day, "192.0.2.3/32")}
+	unb := now - 3*day
+	i := in(evs...)
+	i.Bans = []store.Ban{{Network: "192.0.2.50/32", Active: false, Unbanned: &unb}}
+	if got := nets(Evaluate(i)); !reflect.DeepEqual(got, []string{"R2 192.0.2.0/24"}) {
+		t.Fatalf("got %v", got)
+	}
+	// unbanning the /24 itself still resets it
+	i.Bans = []store.Ban{{Network: "192.0.2.0/24", Active: false, Unbanned: &unb}}
+	if got := nets(Evaluate(i)); len(got) != 0 {
+		t.Fatalf("pardoned /24 gave %v", got)
+	}
+}

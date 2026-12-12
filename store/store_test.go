@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 
@@ -122,5 +123,47 @@ func TestHasDecision(t *testing.T) {
 	}
 	if ok, _ := s.HasDecision("1.1.1.1/32", "other reason", false); ok {
 		t.Fatal("applied found")
+	}
+}
+
+// Identical lines within one second are separate events when their Seq differs.
+func TestAddEventsKeepsRepeats(t *testing.T) {
+	s := open(t)
+	a, b := att(5, "1.1.1.1"), att(5, "1.1.1.1")
+	b.Seq = 1
+	if n, err := s.AddEvents([]nflog.Event{a, b}); err != nil || n != 2 {
+		t.Fatalf("got %d %v", n, err)
+	}
+	if n, _ := s.AddEvents([]nflog.Event{a, b}); n != 0 {
+		t.Fatalf("again %d", n)
+	}
+}
+
+// A database from 1.0 (events unique on time and message) is upgraded in place.
+func TestMigratesOldEvents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE events(id INTEGER PRIMARY KEY, time INTEGER, kind TEXT, ip TEXT, addr TEXT, ipnum INTEGER,
+  rule INTEGER, service TEXT, user TEXT, raw TEXT, message TEXT, minutes INTEGER, UNIQUE(time, message));
+  CREATE INDEX events_time ON events(time);
+  INSERT INTO events(id,time,kind,ip,addr,ipnum,rule,service,user,raw,message,minutes) VALUES(7,5,'attempt','1.1.1.1','1.1.1.1',16843009,3,'','','','1.1.1.1 matched rule id 3 (x)',0);`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, b := att(5, "1.1.1.1"), att(5, "1.1.1.1")
+	b.Seq = 1
+	if n, err := s.AddEvents([]nflog.Event{a, b}); err != nil || n != 1 {
+		t.Fatalf("got %d %v", n, err)
+	}
+	if all, err := s.Events(EventQuery{}); err != nil || len(all) != 2 || all[1].ID != 7 {
+		t.Fatalf("events %+v", all)
 	}
 }

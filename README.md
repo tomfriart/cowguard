@@ -13,7 +13,8 @@ and lets you add, change and lift bans.
 
 ## What it does
 
-- **Repeat offender:** netfilter banned an address 2 times → banned for good.
+- **Repeat offender:** netfilter banned an address 2 times → banned for good. It bans what
+  netfilter banned: for IPv6 that is the whole /64 by default (`IPV6_NETBAN_SIZE`).
 - **Bad range:** 3 different banned addresses in one /24 within 30 days → the whole /24 is banned.
 - **Burst:** 10 failed attempts within 60 minutes → banned for good.
 

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"cowguard/nflog"
@@ -282,7 +283,7 @@ func (s *Server) listBans(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) banDetail(w http.ResponseWriter, r *http.Request) {
-	n, err := rules.Normalize(r.URL.Query().Get("network"))
+	n, err := s.network(r.URL.Query().Get("network"))
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -380,7 +381,7 @@ func (s *Server) editBan(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	n, err := rules.Normalize(req.Network)
+	n, err := s.network(req.Network)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -421,6 +422,12 @@ func (s *Server) editBan(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+		if old, err := s.st.BanByNetwork(wide); err == nil && old != nil && old.Active {
+			// the wider network is banned already: keep that ban as it is
+			s.eng.Unlock()
+			writeJSON(w, 200, map[string]any{"ban": old, "warning": s.reconcile(r)})
+			return
+		}
 		nb := *b
 		nb.ID, nb.Network, nb.Created, nb.Unbanned = 0, wide, now(), nil
 		nb.Reason = b.Reason + " (widened from " + n + ")"
@@ -439,7 +446,7 @@ func (s *Server) editBan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) unban(w http.ResponseWriter, r *http.Request) {
-	n, err := rules.Normalize(r.URL.Query().Get("network"))
+	n, err := s.network(r.URL.Query().Get("network"))
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -570,8 +577,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if (st.R1Bans == 1) || (st.R3Attempts > 0 && st.R3Attempts < 3) {
-		writeErr(w, 400, "that threshold would ban after a single mistake; use at least 2 bans and 3 attempts")
+	if st.R1Bans == 1 || st.R2IPs == 1 || (st.R3Attempts > 0 && st.R3Attempts < 3) {
+		writeErr(w, 400, "that threshold would ban after a single mistake; use at least 2 bans, 2 addresses and 3 attempts")
 		return
 	}
 	if (st.R2IPs > 0 && st.R2Days == 0) || (st.R3Attempts > 0 && st.R3Minutes == 0) {
@@ -630,4 +637,20 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) pending(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.eng.Pending())
+}
+
+// network reads a network the page names. One cowguard would not accept for a new
+// ban (wider than /16 or /48) is still accepted when it is on the ban list, as
+// entries imported from mailcow can be, so it can be shown and unbanned.
+func (s *Server) network(raw string) (string, error) {
+	n, err := rules.Normalize(raw)
+	if err == nil {
+		return n, nil
+	}
+	if p, perr := store.ParsePrefix(strings.TrimSpace(raw)); perr == nil {
+		if b, _ := s.st.BanByNetwork(p.String()); b != nil {
+			return p.String(), nil
+		}
+	}
+	return "", err
 }

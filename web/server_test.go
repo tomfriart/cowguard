@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -368,5 +369,47 @@ func TestIconServed(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %s", want)
 		}
+	}
+}
+
+// Widening into a network that is already banned must not replace that ban.
+func TestWidenKeepsExistingRangeBan(t *testing.T) {
+	v := setup(t)
+	v.st.PutBan(&store.Ban{Network: "203.0.113.0/24", Source: "rule", Rule: "R2", Reason: "3 banned addresses", Created: 1, Active: true})
+	exp := now() + 7*86400
+	v.st.PutBan(&store.Ban{Network: "203.0.113.7/32", Source: "manual", Reason: "manual", Created: 1, Expires: &exp, Active: true})
+	w := v.do("PUT", "/api/bans", fmt.Sprintf(`{"network":"203.0.113.7/32","widen":true,"expires":%d}`, exp), lan, nil)
+	if w.Code != 200 {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+	b, _ := v.st.BanByNetwork("203.0.113.0/24")
+	if !b.Active || b.Expires != nil || b.Source != "rule" || b.Reason != "3 banned addresses" {
+		t.Fatalf("range ban changed: %+v", b)
+	}
+	if n, _ := v.st.BanByNetwork("203.0.113.7/32"); n.Active {
+		t.Fatal("narrow ban still active")
+	}
+}
+
+// Networks mailcow holds that are wider than cowguard accepts can still be shown and unbanned.
+func TestUnbanWideMailcowEntry(t *testing.T) {
+	v := setup(t)
+	v.mr.HSet("F2B_BLACKLIST", "45.0.0.0/8", "1")
+	v.eng.Reconcile(context.Background())
+	if w := v.do("GET", "/api/bans/detail?network=45.0.0.0/8", "", lan, nil); w.Code != 200 {
+		t.Fatalf("detail %d %s", w.Code, w.Body)
+	}
+	if w := v.do("DELETE", "/api/bans?network=45.0.0.0/8", "", lan, nil); w.Code != 200 {
+		t.Fatalf("unban %d %s", w.Code, w.Body)
+	}
+	if k, _ := v.mr.HKeys("F2B_BLACKLIST"); len(k) != 0 {
+		t.Fatalf("still in denylist %v", k)
+	}
+}
+
+func TestSettingsRefuseR2One(t *testing.T) {
+	v := setup(t)
+	if w := v.do("PUT", "/api/settings", `{"dryRun":false,"r1Bans":2,"r2IPs":1,"r2Days":30,"r3Attempts":10,"r3Minutes":60}`, lan, nil); w.Code != 400 {
+		t.Fatalf("got %d", w.Code)
 	}
 }
