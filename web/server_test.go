@@ -354,3 +354,19 @@ func TestSummaryInfo(t *testing.T) {
 		t.Fatalf("summary %v", s)
 	}
 }
+
+func TestIconServed(t *testing.T) {
+	v := setup(t)
+	for path, typ := range map[string]string{"/icon.svg": "image/svg+xml", "/icon-32.png": "image/png", "/apple-touch-icon.png": "image/png"} {
+		w := v.do("GET", path, "", lan, nil)
+		if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), typ) {
+			t.Errorf("%s got %d %q", path, w.Code, w.Header().Get("Content-Type"))
+		}
+	}
+	page := v.do("GET", "/", "", lan, nil).Body.String()
+	for _, want := range []string{`rel="icon" href="icon.svg"`, `src="icon.svg"`, `rel="apple-touch-icon"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page lacks %s", want)
+		}
+	}
+}

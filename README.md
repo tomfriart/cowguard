@@ -1,4 +1,6 @@
-# cowguard
+<p align="center"><img src="web/static/icon.svg" alt="" width="112" height="112"></p>
+
+<h1 align="center">cowguard</h1>
 
 Keeps repeat attackers of a [mailcow](https://mailcow.email) server banned.
 

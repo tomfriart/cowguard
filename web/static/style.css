@@ -38,6 +38,7 @@ html { font-size: 15px; }
 body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--sans); line-height: 1.45; }
 h1, h2 { font-family: var(--serif); font-weight: 600; margin: 0; }
 h1 { font-size: 2rem; letter-spacing: -0.01em; }
+h1 .logo { width: 2.5rem; height: 2.5rem; vertical-align: -0.55rem; margin-right: 0.6rem; }
 h2 { font-size: 1.15rem; }
 a { color: var(--blue); }
 .muted { color: var(--ink-2); }
