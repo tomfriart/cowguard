@@ -133,10 +133,17 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	for _, d := range ds {
 		d.Applied = !st.DryRun
 		if d.Applied {
-			b := &store.Ban{Network: d.Network, Source: "rule", Rule: d.Rule, Reason: d.Reason, Created: now, Active: true, EvidenceIDs: d.EvidenceIDs}
+			b := &store.Ban{Network: d.Network, Source: "rule", Rule: d.Rule, Reason: d.Reason, Created: now, Active: true, EvidenceIDs: d.EvidenceIDs, Strikes: 1}
 			if old, _ := e.st.BanByNetwork(d.Network); old != nil {
 				b.Note = old.Note
+				if old.Source == "rule" {
+					b.Strikes = old.Strikes + 1 // it came back after its last ban ended
+				}
 			}
+			if d.Rule == "R2" {
+				b.Strikes = max(b.Strikes, 2) // a bad range is a stronger signal
+			}
+			b.Expires = banEnd(st, b)
 			if err := e.st.PutBan(b); err != nil {
 				return out, err
 			}
@@ -168,6 +175,11 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 		return err
 	}
 	perm, _ := e.mc.PermBanTimes(ctx)
+
+	// rule bans from before escalating lengths existed get their first step
+	if err := e.applyBanLengths(false); err != nil {
+		return err
+	}
 	// normalized network → every field spelling it in mailcow ("1.2.3.4" and "1.2.3.4/32")
 	inRedis := map[string][]string{}
 	for _, raw := range deny {
@@ -369,4 +381,60 @@ func key(raw string) string {
 		return p.String()
 	}
 	return raw
+}
+
+// banEnd returns when a rule ban on step b.Strikes ends, counted from b.Created:
+// nil for good (the third step, escalation off, or a ban that is not a rule ban).
+func banEnd(st store.Settings, b *store.Ban) *int64 {
+	if !st.Escalate || b.Source != "rule" {
+		return nil
+	}
+	var d int
+	switch b.Strikes {
+	case 1:
+		d = st.FirstDays
+	case 2:
+		d = st.SecondDays
+	default:
+		return nil
+	}
+	end := b.Created + int64(d)*86400
+	return &end
+}
+
+// ApplyBanLengths sets the end dates of current rule bans from the ban length
+// settings, after the owner changed them.
+func (e *Engine) ApplyBanLengths() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.applyBanLengths(true)
+}
+
+// applyBanLengths gives rule bans without a step their first one (a range its
+// second), with its end date. With all, it also recomputes every rule ban's end date.
+func (e *Engine) applyBanLengths(all bool) error {
+	st, err := e.st.Settings()
+	if err != nil {
+		return err
+	}
+	act, err := e.st.ActiveBans()
+	if err != nil {
+		return err
+	}
+	for _, b := range act {
+		if b.Source != "rule" || (b.Strikes > 0 && !all) {
+			continue
+		}
+		if b.Strikes == 0 {
+			b.Strikes = 1
+			if b.Rule == "R2" {
+				b.Strikes = 2
+			}
+		}
+		b.Expires = banEnd(st, &b)
+		if err := e.st.PutBan(&b); err != nil {
+			return err
+		}
+	}
+	return nil
 }

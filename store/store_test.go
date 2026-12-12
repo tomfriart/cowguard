@@ -61,7 +61,7 @@ func TestBanRoundTrip(t *testing.T) {
 
 func TestSettingsDefaults(t *testing.T) {
 	st, err := open(t).Settings()
-	want := Settings{DryRun: true, R1Bans: 2, R2IPs: 3, R2Days: 30, R3Attempts: 10, R3Minutes: 60}
+	want := Settings{DryRun: true, R1Bans: 2, R2IPs: 3, R2Days: 30, R3Attempts: 10, R3Minutes: 60, Escalate: true, FirstDays: 90, SecondDays: 365}
 	if err != nil || st != want {
 		t.Fatalf("got %+v %v", st, err)
 	}
@@ -165,5 +165,17 @@ func TestMigratesOldEvents(t *testing.T) {
 	}
 	if all, err := s.Events(EventQuery{}); err != nil || len(all) != 2 || all[1].ID != 7 {
 		t.Fatalf("events %+v", all)
+	}
+}
+
+func TestBanStrikes(t *testing.T) {
+	s := open(t)
+	s.PutBan(&Ban{Network: "1.2.3.4/32", Source: "rule", Created: 1, Active: true, Strikes: 2})
+	if b, _ := s.BanByNetwork("1.2.3.4/32"); b.Strikes != 2 {
+		t.Fatalf("got %+v", b)
+	}
+	s.ResetStrikes("1.2.3.4/32")
+	if b, _ := s.BanByNetwork("1.2.3.4/32"); b.Strikes != 0 {
+		t.Fatalf("not reset %+v", b)
 	}
 }

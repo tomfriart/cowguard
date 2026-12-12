@@ -145,6 +145,12 @@
       <p>Ban an address at once after <input name="r3Attempts" type="number" min="0" max="100000"> failed attempts within <input name="r3Minutes" type="number" min="0" max="100000"> minutes.</p>
     </fieldset>
     <fieldset>
+      <legend>Ban length</legend>
+      <label class="check"><input name="escalate" type="checkbox"> Rule bans end, and last longer each time an address comes back</label>
+      <p>The first ban lasts <input name="firstDays" type="number" min="1" max="3650"> days, the second <input name="secondDays" type="number" min="1" max="3650"> days, and the third is for good. A banned /24 starts at the second length.</p>
+      <p class="muted">Bans you add by hand and entries made in mailcow never end unless you give them an end date. Changing these lengths moves the end dates of current rule bans. Unbanning an address starts its count over.</p>
+    </fieldset>
+    <fieldset>
       <legend>Enforcement</legend>
       <label class="check"><input name="dryRun" type="checkbox"> Dry run: rules only list what they would ban</label>
       <p class="muted">Bans you add by hand always take effect.</p>

@@ -461,6 +461,7 @@ func (s *Server) unban(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+		s.st.ResetStrikes(n) // the owner lifted it: a later ban starts at the first step again
 		done = true
 	}
 	s.eng.Unlock()
@@ -529,6 +530,7 @@ func (s *Server) addAllow(w http.ResponseWriter, r *http.Request) {
 	for _, b := range act {
 		if bp, err := store.ParsePrefix(b.Network); err == nil && bp.Overlaps(p) {
 			s.st.Unban(b.Network, now())
+			s.st.ResetStrikes(b.Network)
 			lifted = append(lifted, b.Network)
 		}
 	}
@@ -585,9 +587,20 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "a rule that is on needs a time window above 0")
 		return
 	}
+	if st.Escalate && (st.FirstDays < 1 || st.SecondDays < st.FirstDays || st.SecondDays > 3650) {
+		writeErr(w, 400, "ban lengths: the first must be at least 1 day, the second at least as long as the first, and at most 3650 days")
+		return
+	}
+	old, _ := s.st.Settings()
 	if err := s.st.SaveSettings(st); err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if old.Escalate != st.Escalate || old.FirstDays != st.FirstDays || old.SecondDays != st.SecondDays {
+		if err := s.eng.ApplyBanLengths(); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
 	}
 	// run the rules now, so the owner sees the effect of the new settings at once
 	ctx, cancel := s.ctx(r)

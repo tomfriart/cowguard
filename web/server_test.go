@@ -375,7 +375,7 @@ func TestIconServed(t *testing.T) {
 // Widening into a network that is already banned must not replace that ban.
 func TestWidenKeepsExistingRangeBan(t *testing.T) {
 	v := setup(t)
-	v.st.PutBan(&store.Ban{Network: "203.0.113.0/24", Source: "rule", Rule: "R2", Reason: "3 banned addresses", Created: 1, Active: true})
+	v.st.PutBan(&store.Ban{Network: "203.0.113.0/24", Source: "rule", Rule: "R2", Reason: "3 banned addresses", Created: now(), Active: true, Strikes: 3})
 	exp := now() + 7*86400
 	v.st.PutBan(&store.Ban{Network: "203.0.113.7/32", Source: "manual", Reason: "manual", Created: 1, Expires: &exp, Active: true})
 	w := v.do("PUT", "/api/bans", fmt.Sprintf(`{"network":"203.0.113.7/32","widen":true,"expires":%d}`, exp), lan, nil)
@@ -411,5 +411,49 @@ func TestSettingsRefuseR2One(t *testing.T) {
 	v := setup(t)
 	if w := v.do("PUT", "/api/settings", `{"dryRun":false,"r1Bans":2,"r2IPs":1,"r2Days":30,"r3Attempts":10,"r3Minutes":60}`, lan, nil); w.Code != 400 {
 		t.Fatalf("got %d", w.Code)
+	}
+}
+
+// An unban by the owner was a mistake, not a served ban: the steps start over.
+func TestUnbanResetsSteps(t *testing.T) {
+	v := setup(t)
+	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "R1", Created: 1, Active: true, Strikes: 2})
+	if w := v.do("DELETE", "/api/bans?network=203.0.113.42/32", "", lan, nil); w.Code != 200 {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); b.Strikes != 0 {
+		t.Fatalf("ban %+v", b)
+	}
+}
+
+func TestBanLengthSettings(t *testing.T) {
+	v := setup(t)
+	created := now()
+	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "R1", Created: created, Active: true, Strikes: 1})
+	body := `{"dryRun":true,"r1Bans":2,"r2IPs":3,"r2Days":30,"r3Attempts":10,"r3Minutes":60,"escalate":true,"firstDays":30,"secondDays":180}`
+	if w := v.do("PUT", "/api/settings", body, lan, nil); w.Code != 200 {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); b.Expires == nil || *b.Expires != created+30*86400 {
+		t.Fatalf("end date not moved: %+v", b)
+	}
+	off := strings.Replace(body, `"escalate":true`, `"escalate":false`, 1)
+	if w := v.do("PUT", "/api/settings", off, lan, nil); w.Code != 200 {
+		t.Fatalf("off got %d %s", w.Code, w.Body)
+	}
+	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); b.Expires != nil {
+		t.Fatalf("still ends: %+v", b)
+	}
+	for _, bad := range []string{`"firstDays":0`, `"secondDays":10`, `"secondDays":4000`} {
+		key := strings.SplitN(bad, ":", 2)[0]
+		b := body
+		for _, kv := range []string{`"firstDays":30`, `"secondDays":180`} {
+			if strings.HasPrefix(kv, key) {
+				b = strings.Replace(b, kv, bad, 1)
+			}
+		}
+		if w := v.do("PUT", "/api/settings", b, lan, nil); w.Code != 400 {
+			t.Fatalf("%s got %d", bad, w.Code)
+		}
 	}
 }

@@ -30,6 +30,8 @@ type Ban struct {
 	EvidenceIDs []int64 `json:"evidence,omitempty"`
 	// Cleared: an inactive ban whose entry cowguard already removed from mailcow.
 	Cleared bool `json:"-"`
+	// Strikes: which step of the escalating ban lengths a rule ban is on (0: none)
+	Strikes int `json:"strikes,omitempty"`
 }
 
 type Settings struct {
@@ -39,9 +41,13 @@ type Settings struct {
 	R2Days     int  `json:"r2Days"`
 	R3Attempts int  `json:"r3Attempts"`
 	R3Minutes  int  `json:"r3Minutes"`
+	// Escalate: rule bans last FirstDays, then SecondDays when the address comes back, then for good
+	Escalate   bool `json:"escalate"`
+	FirstDays  int  `json:"firstDays"`
+	SecondDays int  `json:"secondDays"`
 }
 
-var DefaultSettings = Settings{DryRun: true, R1Bans: 2, R2IPs: 3, R2Days: 30, R3Attempts: 10, R3Minutes: 60}
+var DefaultSettings = Settings{DryRun: true, R1Bans: 2, R2IPs: 3, R2Days: 30, R3Attempts: 10, R3Minutes: 60, Escalate: true, FirstDays: 90, SecondDays: 365}
 
 type EventQuery struct {
 	Network string // IP or CIDR; events whose address lies inside it
@@ -103,6 +109,7 @@ func Open(path string) (*Store, error) {
 	db.Exec(`ALTER TABLE bans ADD COLUMN cleared INTEGER NOT NULL DEFAULT 0`)
 	// rows from before 1.0.2 were all mirrored into mailcow by cowguard
 	db.Exec(`ALTER TABLE allow ADD COLUMN ours INTEGER NOT NULL DEFAULT 1`)
+	db.Exec(`ALTER TABLE bans ADD COLUMN strikes INTEGER NOT NULL DEFAULT 0`)
 	if err := migrateEvents(db); err != nil {
 		db.Close()
 		return nil, err
@@ -281,14 +288,14 @@ func v4Range(p netip.Prefix) (int64, int64) {
 	return lo, lo + size - 1
 }
 
-const banCols = `id,network,source,rule,reason,note,created,expires,active,unbanned,evidence,cleared`
+const banCols = `id,network,source,rule,reason,note,created,expires,active,unbanned,evidence,cleared,strikes`
 
 func scanBan(sc interface{ Scan(...any) error }) (Ban, error) {
 	var b Ban
 	var exp, unb sql.NullInt64
 	var active, cleared int
 	var ev string
-	if err := sc.Scan(&b.ID, &b.Network, &b.Source, &b.Rule, &b.Reason, &b.Note, &b.Created, &exp, &active, &unb, &ev, &cleared); err != nil {
+	if err := sc.Scan(&b.ID, &b.Network, &b.Source, &b.Rule, &b.Reason, &b.Note, &b.Created, &exp, &active, &unb, &ev, &cleared, &b.Strikes); err != nil {
 		return b, err
 	}
 	b.Active = active == 1
@@ -347,10 +354,10 @@ func (s *Store) PutBan(b *Ban) error {
 	if b.Cleared && !b.Active {
 		cleared = 1
 	}
-	err := s.db.QueryRow(`INSERT INTO bans(network,source,rule,reason,note,created,expires,active,unbanned,evidence,cleared) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+	err := s.db.QueryRow(`INSERT INTO bans(network,source,rule,reason,note,created,expires,active,unbanned,evidence,cleared,strikes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 	  ON CONFLICT(network) DO UPDATE SET source=excluded.source, rule=excluded.rule, reason=excluded.reason, note=excluded.note,
-	  created=excluded.created, expires=excluded.expires, active=excluded.active, unbanned=excluded.unbanned, evidence=excluded.evidence, cleared=excluded.cleared
-	  RETURNING id`, b.Network, b.Source, b.Rule, b.Reason, b.Note, b.Created, b.Expires, active, b.Unbanned, string(ev), cleared).Scan(&b.ID)
+	  created=excluded.created, expires=excluded.expires, active=excluded.active, unbanned=excluded.unbanned, evidence=excluded.evidence, cleared=excluded.cleared, strikes=excluded.strikes
+	  RETURNING id`, b.Network, b.Source, b.Rule, b.Reason, b.Note, b.Created, b.Expires, active, b.Unbanned, string(ev), cleared, b.Strikes).Scan(&b.ID)
 	return err
 }
 
@@ -499,5 +506,12 @@ func (s *Store) RulesByAddr() (map[string][]int, error) {
 // MarkAllowOurs records that cowguard wrote this allowlist entry into mailcow.
 func (s *Store) MarkAllowOurs(network string) error {
 	_, err := s.db.Exec(`UPDATE allow SET ours=1 WHERE network=?`, network)
+	return err
+}
+
+// ResetStrikes starts the escalating ban lengths over for a network (after the
+// owner unbanned it: that ban was a mistake, not a served one).
+func (s *Store) ResetStrikes(network string) error {
+	_, err := s.db.Exec(`UPDATE bans SET strikes=0 WHERE network=?`, network)
 	return err
 }

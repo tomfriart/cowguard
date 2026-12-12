@@ -13,10 +13,16 @@ and lets you add, change and lift bans.
 
 ## What it does
 
-- **Repeat offender:** netfilter banned an address 2 times → banned for good. It bans what
+- **Repeat offender:** netfilter banned an address 2 times → banned. It bans what
   netfilter banned: for IPv6 that is the whole /64 by default (`IPV6_NETBAN_SIZE`).
 - **Bad range:** 3 different banned addresses in one /24 within 30 days → the whole /24 is banned.
-- **Burst:** 10 failed attempts within 60 minutes → banned for good.
+- **Burst:** 10 failed attempts within 60 minutes → banned.
+
+Rule bans get longer each time an address comes back: the first lasts 90 days,
+the second a year, the third is for good. A banned /24 starts at a year.
+Addresses are reassigned over time, so a one-time attacker is released while a
+returning one ends up banned for good. Bans you add by hand, and entries made in
+mailcow, never end unless you give them an end date.
 
 The numbers can be changed on the page (Settings). It starts in **dry run**: the
 rules only list what they would ban until you press *Start enforcing*.

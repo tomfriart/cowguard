@@ -296,3 +296,106 @@ func TestWideMailcowEntryImported(t *testing.T) {
 		t.Fatalf("ban %+v", b)
 	}
 }
+
+const days = int64(86400)
+
+func (v *env) at(t int64) { v.e.Now = func() int64 { return t } }
+
+func (v *env) offend(ip string, t int64) {
+	v.log(t, "Banning "+ip+"/32 for 30 minutes")
+	v.log(t+1000, "Banning "+ip+"/32 for 60 minutes")
+}
+
+func (v *env) evaluate(t *testing.T) {
+	t.Helper()
+	if _, err := v.e.Collect(v.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.e.Evaluate(v.ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRuleBansEscalate(t *testing.T) {
+	v := setup(t, false)
+	const ip, net = "203.0.113.42", "203.0.113.42/32"
+	v.offend(ip, 1000)
+	v.at(5000)
+	v.evaluate(t)
+	b, _ := v.st.BanByNetwork(net)
+	if b == nil || b.Strikes != 1 || b.Expires == nil || *b.Expires != 5000+90*days {
+		t.Fatalf("first ban %+v", b)
+	}
+	// it ends, the address comes back and is banned again: one year
+	v.at(*b.Expires)
+	v.e.Reconcile(v.ctx)
+	v.offend(ip, *b.Expires+100)
+	v.at(*b.Expires + 5000)
+	v.evaluate(t)
+	b2, _ := v.st.BanByNetwork(net)
+	if !b2.Active || b2.Strikes != 2 || b2.Expires == nil || *b2.Expires != b2.Created+365*days {
+		t.Fatalf("second ban %+v", b2)
+	}
+	// and a third time: for good
+	v.at(*b2.Expires)
+	v.e.Reconcile(v.ctx)
+	v.offend(ip, *b2.Expires+100)
+	v.at(*b2.Expires + 5000)
+	v.evaluate(t)
+	b3, _ := v.st.BanByNetwork(net)
+	if !b3.Active || b3.Strikes != 3 || b3.Expires != nil {
+		t.Fatalf("third ban %+v", b3)
+	}
+}
+
+func TestRangeBanStartsAtSecondStep(t *testing.T) {
+	v := setup(t, false)
+	for _, ip := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"} {
+		v.log(1000, "Banning "+ip+"/32 for 30 minutes")
+	}
+	v.at(5000)
+	v.evaluate(t)
+	b, _ := v.st.BanByNetwork("192.0.2.0/24")
+	if b == nil || b.Strikes != 2 || b.Expires == nil || *b.Expires != 5000+365*days {
+		t.Fatalf("range ban %+v", b)
+	}
+}
+
+func TestEscalationOffKeepsBansForGood(t *testing.T) {
+	v := setup(t, false)
+	s, _ := v.st.Settings()
+	s.Escalate = false
+	v.st.SaveSettings(s)
+	v.offend("203.0.113.42", 1000)
+	v.at(5000)
+	v.evaluate(t)
+	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); b == nil || b.Expires != nil {
+		t.Fatalf("ban %+v", b)
+	}
+}
+
+// Rule bans from before 1.1 get their first step, counted from when they were made.
+func TestExistingRuleBansGetEndDates(t *testing.T) {
+	v := setup(t, false)
+	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "R1", Created: 1000, Active: true})
+	v.st.PutBan(&store.Ban{Network: "192.0.2.0/24", Source: "rule", Rule: "R2", Created: 1000, Active: true})
+	v.st.PutBan(&store.Ban{Network: "198.51.100.7/32", Source: "manual", Created: 1000, Active: true})
+	v.st.PutBan(&store.Ban{Network: "198.18.0.0/24", Source: "mailcow", Created: 1000, Active: true})
+	v.at(2000)
+	if err := v.e.Reconcile(v.ctx); err != nil {
+		t.Fatal(err)
+	}
+	r1, _ := v.st.BanByNetwork("203.0.113.42/32")
+	r2, _ := v.st.BanByNetwork("192.0.2.0/24")
+	if r1.Strikes != 1 || r1.Expires == nil || *r1.Expires != 1000+90*days {
+		t.Fatalf("R1 %+v", r1)
+	}
+	if r2.Strikes != 2 || r2.Expires == nil || *r2.Expires != 1000+365*days {
+		t.Fatalf("R2 %+v", r2)
+	}
+	for _, n := range []string{"198.51.100.7/32", "198.18.0.0/24"} {
+		if b, _ := v.st.BanByNetwork(n); b.Expires != nil || b.Strikes != 0 {
+			t.Fatalf("%s changed: %+v", n, b)
+		}
+	}
+}

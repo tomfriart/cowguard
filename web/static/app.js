@@ -164,6 +164,7 @@ function renderBans() {
   }
   tb.innerHTML = rows.map((b) => {
     const ends = b.kind === "temporary" || b.expires ? (b.expires ? fmtTime(b.expires) : "–") : "never";
+    const step = b.strikes ? `<div class="muted">${esc(nth(b.strikes))} ban</div>` : "";
     const cov = b.coveredBy ? `<div class="muted">inside ${esc(b.coveredBy)}</div>` : "";
     const tmp = b.alsoTemporary ? `<div class="muted">netfilter ban too, until ${esc(fmtTime(b.alsoTemporary))}</div>` : "";
     const edit = b.kind === "permanent" ? `<button class="small" data-act="edit">Change</button>` : `<button class="small" data-act="keep">Ban for good</button>`;
@@ -173,7 +174,7 @@ function renderBans() {
       <td class="num">${fmtN(b.attempts)}</td>
       <td class="num">${fmtN(b.netfilterBans)}</td>
       <td title="${esc(fmtTime(b.lastSeen, true))}">${esc(ago(b.lastSeen))}</td>
-      <td>${esc(ends)}</td>
+      <td>${esc(ends)}${step}</td>
       <td>${esc(b.note)}</td>
       <td class="actions">${edit}<button class="small danger" data-act="unban">Unban</button></td></tr>`;
   }).join("");
@@ -278,7 +279,7 @@ async function openDetail(net) {
     const rulesSeen = [...new Set(atts.map((e) => e.rule))].map(ruleName);
     let html = `<dl>
       <dt>Country</dt><dd>${stamp(d.country)}</dd>
-      <dt>Status</dt><dd>${b ? "banned for good" + (b.expires ? " until " + esc(fmtTime(b.expires, true)) : "") : row?.kind === "temporary" ? "temporary netfilter ban until " + esc(fmtTime(row.expires)) : d.protected ? "protected, never banned" : "not banned"}</dd>
+      <dt>Status</dt><dd>${b ? (b.expires ? "banned until " + esc(fmtTime(b.expires, true)) : "banned for good") + (b.strikes ? ` (${nth(b.strikes)} ban)` : "") : row?.kind === "temporary" ? "temporary netfilter ban until " + esc(fmtTime(row.expires)) : d.protected ? "protected, never banned" : "not banned"}</dd>
       ${b ? `<dt>Why</dt><dd>${esc(b.reason)}</dd><dt>Banned by</dt><dd>${esc({ rule: "rule " + b.rule, manual: "you, by hand", mailcow: "mailcow's denylist" }[b.source] || b.source)} on ${esc(fmtTime(b.created, true))}</dd>` : ""}
       ${b && b.note ? `<dt>Note</dt><dd>${esc(b.note)}</dd>` : ""}
       ${d.ban && !d.ban.active && d.ban.unbanned ? `<dt>Unbanned</dt><dd>${esc(fmtTime(d.ban.unbanned, true))}</dd>` : ""}
@@ -473,15 +474,16 @@ async function loadSettings() {
   try {
     const s = await api("GET", "/api/settings");
     const f = $("#settings");
-    for (const k of ["r1Bans", "r2IPs", "r2Days", "r3Attempts", "r3Minutes"]) f[k].value = s[k];
+    for (const k of ["r1Bans", "r2IPs", "r2Days", "r3Attempts", "r3Minutes", "firstDays", "secondDays"]) f[k].value = s[k];
     f.dryRun.checked = s.dryRun;
+    f.escalate.checked = s.escalate;
   } catch (e) { toast(e.message, true); }
 }
 $("#settings").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target;
-  const body = { dryRun: f.dryRun.checked };
-  for (const k of ["r1Bans", "r2IPs", "r2Days", "r3Attempts", "r3Minutes"]) body[k] = Number(f[k].value);
+  const body = { dryRun: f.dryRun.checked, escalate: f.escalate.checked };
+  for (const k of ["r1Bans", "r2IPs", "r2Days", "r3Attempts", "r3Minutes", "firstDays", "secondDays"]) body[k] = Number(f[k].value);
   if (state.summary?.dryRun && !body.dryRun && !confirm("Turn off dry run? The rules will start adding bans to mailcow within a minute.")) return;
   try {
     const r = await api("PUT", "/api/settings", body);
@@ -502,3 +504,9 @@ $("#settings").addEventListener("submit", async (ev) => {
   }, 10000);
   setInterval(() => { if (!document.hidden && state.tab === "bans" && $("#drawer").hidden) loadBans(); }, 60000);
 })();
+
+// 1 → "1st", 2 → "2nd": the step of an escalating rule ban
+function nth(n) {
+  const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th");
+  return n + s;
+}
