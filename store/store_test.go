@@ -1,0 +1,126 @@
+package store
+
+import (
+	"path/filepath"
+	"testing"
+
+	"cowguard/nflog"
+)
+
+func open(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func att(ts int64, ip string) nflog.Event {
+	return nflog.Event{Time: ts, Kind: nflog.Attempt, IP: ip, Rule: 3, Message: ip + " matched rule id 3 (x)"}
+}
+
+func TestAddEventsIdempotent(t *testing.T) {
+	s := open(t)
+	evs := []nflog.Event{att(1, "1.1.1.1"), att(2, "1.1.1.1"), att(2, "2.2.2.2")}
+	n, err := s.AddEvents(evs)
+	if err != nil || n != 3 {
+		t.Fatalf("first add %d %v", n, err)
+	}
+	n, err = s.AddEvents(append(evs, att(3, "3.3.3.3")))
+	if err != nil || n != 1 {
+		t.Fatalf("second add %d %v", n, err)
+	}
+	all, _ := s.Events(EventQuery{Limit: 100})
+	if len(all) != 4 {
+		t.Fatalf("total %d", len(all))
+	}
+}
+
+func TestBanRoundTrip(t *testing.T) {
+	s := open(t)
+	b := &Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "R1", Reason: "r", Created: 10, Active: true}
+	if err := s.PutBan(b); err != nil {
+		t.Fatal(err)
+	}
+	act, _ := s.ActiveBans()
+	if len(act) != 1 || act[0].Network != "203.0.113.42/32" || act[0].ID == 0 {
+		t.Fatalf("active %+v", act)
+	}
+	if err := s.Unban("203.0.113.42/32", 20); err != nil {
+		t.Fatal(err)
+	}
+	act, _ = s.ActiveBans()
+	got, _ := s.BanByNetwork("203.0.113.42/32")
+	if len(act) != 0 || got == nil || got.Active || got.Unbanned == nil || *got.Unbanned != 20 {
+		t.Fatalf("after unban %+v %+v", act, got)
+	}
+}
+
+func TestSettingsDefaults(t *testing.T) {
+	st, err := open(t).Settings()
+	want := Settings{DryRun: true, R1Bans: 2, R2IPs: 3, R2Days: 30, R3Attempts: 10, R3Minutes: 60}
+	if err != nil || st != want {
+		t.Fatalf("got %+v %v", st, err)
+	}
+}
+
+func TestSettingsSave(t *testing.T) {
+	s := open(t)
+	want := Settings{DryRun: false, R1Bans: 3, R2IPs: 4, R2Days: 10, R3Attempts: 20, R3Minutes: 30}
+	if err := s.SaveSettings(want); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Settings(); got != want {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestEventsByNetwork(t *testing.T) {
+	s := open(t)
+	s.AddEvents([]nflog.Event{att(1, "192.0.2.83"), att(2, "192.0.2.72"), att(3, "9.9.9.9"),
+		{Time: 4, Kind: nflog.Ban, IP: "192.0.2.83/32", Message: "Banning 192.0.2.83/32 for 1 minutes"}})
+	got, err := s.Events(EventQuery{Network: "192.0.2.0/24", Limit: 10})
+	if err != nil || len(got) != 3 {
+		t.Fatalf("got %d %v", len(got), err)
+	}
+	got, _ = s.Events(EventQuery{Network: "192.0.2.83/32", Kind: nflog.Attempt, Limit: 10})
+	if len(got) != 1 {
+		t.Fatalf("kind filter %d", len(got))
+	}
+}
+
+func TestAllowlist(t *testing.T) {
+	s := open(t)
+	s.SetAllow("1.2.3.0/24", "office", true)
+	s.SetAllow("5.6.7.8/32", "", true)
+	s.SetAllow("5.6.7.8/32", "", false)
+	got, _ := s.Allowlist()
+	if len(got) != 1 || got[0] != "1.2.3.0/24" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestDecisions(t *testing.T) {
+	s := open(t)
+	s.AddDecision(Decision{Time: 5, Network: "1.1.1.1/32", Rule: "R1", Reason: "x", EvidenceIDs: []int64{1, 2}})
+	d, err := s.Decisions(10)
+	if err != nil || len(d) != 1 || len(d[0].EvidenceIDs) != 2 {
+		t.Fatalf("got %+v %v", d, err)
+	}
+}
+
+func TestHasDecision(t *testing.T) {
+	s := open(t)
+	s.AddDecision(Decision{Time: 5, Network: "1.1.1.1/32", Rule: "R1", Reason: "x"})
+	if ok, _ := s.HasDecision("1.1.1.1/32", "x", false); !ok {
+		t.Fatal("dry decision not found")
+	}
+	if ok, _ := s.HasDecision("1.1.1.1/32", "x", true); ok {
+		t.Fatal("applied found")
+	}
+	if ok, _ := s.HasDecision("1.1.1.1/32", "other reason", false); ok {
+		t.Fatal("applied found")
+	}
+}

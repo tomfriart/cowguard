@@ -1,0 +1,95 @@
+# cowguard
+
+Keeps repeat attackers of a [mailcow](https://mailcow.email) server banned.
+
+mailcow's netfilter bans an address after a few failed logins, but every ban
+ends after `max_ban_time`. The same addresses come back day after day.
+cowguard reads netfilter's log, decides who keeps coming back, and puts them in
+mailcow's own permanent denylist, where netfilter blocks them. A LAN-only web
+page shows statistics, every ban with the reason and the log lines behind it,
+and lets you add, change and lift bans.
+
+## What it does
+
+- **Repeat offender:** netfilter banned an address 2 times → banned for good.
+- **Bad range:** 3 different banned addresses in one /24 within 30 days → the whole /24 is banned.
+- **Burst:** 10 failed attempts within 60 minutes → banned for good.
+
+The numbers can be changed on the page (Settings). It starts in **dry run**: the
+rules only list what they would ban until you press *Start enforcing*.
+
+Never banned: private networks, loopback, 100.64.0.0/10, the addresses in
+`PROTECT`, and the allowlist (cowguard's own and mailcow's `F2B_WHITELIST`).
+Unbanning is a pardon: an address is only banned again for new offences.
+
+## How it works with mailcow
+
+cowguard talks only to mailcow's Redis:
+
+| Key | cowguard |
+|---|---|
+| `NETFILTER_LOG` | reads it every 10 s and keeps every entry in its own database (mailcow keeps only the last 10,000) |
+| `F2B_BLACKLIST` | the permanent denylist; cowguard adds and removes its bans here, netfilter applies them within a minute |
+| `F2B_WHITELIST` | read for protection; cowguard's allowlist is mirrored into it |
+| `F2B_ACTIVE_BANS`, `F2B_QUEUE_UNBAN` | shows netfilter's temporary bans and can lift them |
+
+Entries you add or delete in mailcow's admin page are respected. A ban cowguard
+made comes back if it is deleted in mailcow; unban it in cowguard instead. If
+cowguard stops, every ban it wrote stays in mailcow.
+
+## Install
+
+On the machine where mailcow-dockerized runs:
+
+```sh
+mkdir -p /opt/cowguard && cd /opt/cowguard
+curl -fsSLo docker-compose.yml https://raw.githubusercontent.com/tomfriart/cowguard/main/docker-compose.example.yml
+# edit LISTEN, ALLOW_NET and the rest, then:
+docker compose up -d
+docker logs -f cowguard
+```
+
+| Setting | Default | |
+|---|---|---|
+| `LISTEN` | `:41024` | address and port of the page; bind it to a LAN address |
+| `ALLOW_NET` | private ranges | client networks that may open the page |
+| `ALLOWED_HOSTS` | none | host names for the page, e.g. behind a reverse proxy; IP addresses always work |
+| `PROTECT` | none | addresses or networks that are never banned, e.g. a relay in front of mailcow |
+| `REDIS_ADDR` | `172.22.1.249:6379` | mailcow's Redis |
+| `MAILCOW_CONF` | `/mailcow/mailcow.conf` | read for `REDISPASS` and `MAILCOW_HOSTNAME` |
+| `DATA_DIR` | `/data` | database and country data |
+
+The page has no login. Access is limited to `ALLOW_NET` by client address,
+requests that change something must come from the page itself, and unknown host
+names are refused (DNS rebinding). Behind a reverse proxy cowguard sees the
+proxy's address, so restrict access in the proxy.
+
+## Versions
+
+Images are published for amd64 and arm64 at `ghcr.io/tomfriart/cowguard`:
+
+| Tag | Follows |
+|---|---|
+| `1.2.3` | exactly that release |
+| `1.2` | patch releases of 1.2 |
+| `1` | every 1.x release (recommended) |
+| `latest` | the newest release |
+
+Releases follow [semantic versioning](https://semver.org): a new major version
+means you have to read the release notes before updating. The running version
+is shown at the bottom of the page.
+
+## Develop
+
+```sh
+go test ./...        # Go 1.26
+docker build --build-arg VERSION=dev -t cowguard:dev .
+```
+
+A mailcow update could rename the Redis keys or log messages cowguard reads
+(`nflog/parse.go`, `mailcow/mailcow.go`).
+
+## License
+
+MIT. Country data: [IP Geolocation by DB-IP](https://db-ip.com), CC BY 4.0,
+downloaded on first start and refreshed monthly.

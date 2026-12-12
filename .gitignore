@@ -1,0 +1,13 @@
+# your settings
+docker-compose.yml
+.env
+# runtime data
+data/
+*.db
+*.db-*
+*.bak*
+# local work notes
+.superpowers/
+docs/
+/cowguard
+.DS_Store

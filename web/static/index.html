@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cowguard</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<div class="airmail" aria-hidden="true"></div>
+<header class="top">
+  <div class="brand">
+    <h1>cowguard</h1>
+    <p class="sub" id="sub">Keeps repeat attackers banned in mailcow</p>
+  </div>
+  <p id="status" class="status" role="status"></p>
+</header>
+
+<section id="dry" class="dry" hidden>
+  <div>
+    <h2>Dry run: nothing is blocked by the rules yet</h2>
+    <p id="dryText"></p>
+  </div>
+  <div class="dry-actions">
+    <button class="ghost" data-goto="bans" data-scroll="pending">Review them</button>
+    <button id="enforce" class="primary">Start enforcing</button>
+  </div>
+</section>
+
+<section class="counters" aria-label="Summary">
+  <div><b id="cPerm">–</b><span>permanent bans</span></div>
+  <div><b id="cTemp">–</b><span>temporary netfilter bans</span></div>
+  <div><b id="cAtt">–</b><span>failed attempts in 24 h</span></div>
+  <div><b id="cNew">–</b><span>new permanent bans in 24 h</span></div>
+</section>
+
+<nav class="tabs" role="tablist">
+  <button role="tab" data-tab="bans" aria-selected="true">Ban list</button>
+  <button role="tab" data-tab="stats" aria-selected="false">Statistics</button>
+  <button role="tab" data-tab="activity" aria-selected="false">Activity</button>
+  <button role="tab" data-tab="allow" aria-selected="false">Allowlist</button>
+  <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
+</nav>
+
+<main>
+<!-- Ban list -->
+<section id="tab-bans" class="tab">
+  <form id="addBan" class="bar">
+    <label>Address or network <input name="network" placeholder="203.0.113.7 or 203.0.113.0/24" required autocomplete="off"></label>
+    <label>Until <input name="until" type="date" title="Leave empty to ban forever"></label>
+    <label class="grow">Note <input name="note" placeholder="optional"></label>
+    <button class="primary">Ban</button>
+  </form>
+
+  <div id="pending" class="pending" hidden>
+    <h2>Would be banned once you start enforcing</h2>
+    <div class="scroll"><table id="pendingTable"><thead><tr><th>Network</th><th>Rule</th><th>Why</th><th>Found</th></tr></thead><tbody></tbody></table></div>
+  </div>
+
+  <div class="bar filters">
+    <label>Show <select id="fKind"><option value="">all bans</option><option value="permanent">permanent</option><option value="temporary">temporary (netfilter)</option></select></label>
+    <label>Source <select id="fSource"><option value="">any</option><option value="rule">rule</option><option value="manual">by hand</option><option value="mailcow">mailcow denylist</option><option value="netfilter">netfilter</option></select></label>
+    <label class="grow">Search <input id="fText" type="search" placeholder="address, country, reason or note"></label>
+    <span id="banCount" class="muted"></span>
+  </div>
+  <div class="scroll">
+    <table id="banTable" class="bans">
+      <thead><tr>
+        <th>Network</th><th>Why it is banned</th><th class="num">Attempts</th><th class="num" title="How often mailcow's netfilter banned it">Netfilter bans</th>
+        <th>Last seen</th><th>Ends</th><th>Note</th><th><span class="sr">Actions</span></th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</section>
+
+<!-- Statistics -->
+<section id="tab-stats" class="tab" hidden>
+  <div class="bar">
+    <label>Period <select id="days"><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">1 year</option><option value="3650">everything</option></select></label>
+    <span id="statsNote" class="muted"></span>
+  </div>
+  <figure class="chart">
+    <figcaption><h2>Failed attempts per day, by netfilter rule</h2>
+      <button class="link" data-table="attTable">Show as table</button></figcaption>
+    <div id="legend" class="legend"></div>
+    <div id="attChart" class="plot"></div>
+    <div id="attTable" class="scroll" hidden></div>
+  </figure>
+  <figure class="chart">
+    <figcaption><h2>Bans per day</h2>
+      <button class="link" data-table="banDayTable">Show as table</button></figcaption>
+    <div class="legend"><span><i class="sw s1"></i>temporary bans by netfilter</span><span><i class="sw s2"></i>permanent bans by cowguard</span></div>
+    <div id="banChart" class="plot"></div>
+    <div id="banDayTable" class="scroll" hidden></div>
+  </figure>
+  <div class="tops">
+    <figure><h2>Most active addresses</h2><ol id="topIPs" class="hbars"></ol></figure>
+    <figure><h2>Most active /24 ranges</h2><ol id="topNets" class="hbars"></ol></figure>
+    <figure><h2>Usernames tried</h2><ol id="topUsers" class="hbars"></ol></figure>
+    <figure><h2>Countries</h2><ol id="topCountries" class="hbars"></ol></figure>
+    <figure><h2>What they tried</h2><ol id="ruleMix" class="hbars"></ol></figure>
+  </div>
+</section>
+
+<!-- Activity -->
+<section id="tab-activity" class="tab" hidden>
+  <div class="bar">
+    <label>Show <select id="aKind"><option value="">everything</option><option value="decision">rule decisions</option><option value="ban">netfilter bans and unbans</option><option value="attempt">failed attempts</option></select></label>
+    <span class="muted">Refreshes every 10 seconds</span>
+  </div>
+  <ol id="feed" class="feed"></ol>
+</section>
+
+<!-- Allowlist -->
+<section id="tab-allow" class="tab" hidden>
+  <p class="intro">Addresses here are never banned, by cowguard or by mailcow's netfilter. Adding one lifts any cowguard ban that overlaps it.
+  Private networks and the addresses in the PROTECT setting are always protected and don't need to be listed.</p>
+  <form id="addAllow" class="bar">
+    <label>Address or network <input name="network" required placeholder="198.51.100.0/24" autocomplete="off"></label>
+    <label class="grow">Note <input name="note" placeholder="who is this?"></label>
+    <button class="primary">Add to allowlist</button>
+  </form>
+  <table id="allowTable"><thead><tr><th>Network</th><th>Note</th><th><span class="sr">Actions</span></th></tr></thead><tbody></tbody></table>
+  <p id="mcAllow" class="muted"></p>
+</section>
+
+<!-- Settings -->
+<section id="tab-settings" class="tab" hidden>
+  <form id="settings" class="settings">
+    <fieldset>
+      <legend>Repeat offender</legend>
+      <p>Ban an address for good once mailcow's netfilter has banned it <input name="r1Bans" type="number" min="0" max="100000"> times.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Bad range</legend>
+      <p>Ban a whole /24 when <input name="r2IPs" type="number" min="0" max="100000"> different addresses in it were banned within <input name="r2Days" type="number" min="0" max="100000"> days.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Burst</legend>
+      <p>Ban an address at once after <input name="r3Attempts" type="number" min="0" max="100000"> failed attempts within <input name="r3Minutes" type="number" min="0" max="100000"> minutes.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Enforcement</legend>
+      <label class="check"><input name="dryRun" type="checkbox"> Dry run: rules only list what they would ban</label>
+      <p class="muted">Bans you add by hand always take effect.</p>
+    </fieldset>
+    <p class="muted">Set a number to 0 to turn that rule off.</p>
+    <button class="primary">Save settings</button>
+  </form>
+</section>
+</main>
+
+<aside id="drawer" class="drawer" hidden aria-labelledby="dTitle">
+  <div class="drawer-head">
+    <h2 id="dTitle"></h2>
+    <button id="dClose" class="ghost" aria-label="Close details">Close</button>
+  </div>
+  <div id="dBody"></div>
+</aside>
+
+<dialog id="editDlg">
+  <form method="dialog" id="editForm">
+    <h2>Change ban on <span id="eNet"></span></h2>
+    <label>Until <input name="until" type="date"> <span class="muted">empty = forever</span></label>
+    <label>Note <input name="note"></label>
+    <label class="check"><input name="widen" type="checkbox"> <span id="eWiden">Widen to the whole /24</span></label>
+    <div class="dlg-actions">
+      <button value="cancel" class="ghost" formnovalidate>Cancel</button>
+      <button value="save" class="primary">Save changes</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="tip" class="tip" role="tooltip" hidden></div>
+<div id="toast" class="toast" role="alert" hidden></div>
+<footer><span id="version"></span> Country data: <a href="https://db-ip.com" rel="noreferrer">IP Geolocation by DB-IP</a></footer>
+<script src="app.js"></script>
+</body>
+</html>
