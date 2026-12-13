@@ -38,7 +38,8 @@ html { font-size: 15px; }
 body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--sans); line-height: 1.45; }
 h1, h2 { font-family: var(--serif); font-weight: 600; margin: 0; }
 h1 { font-size: 2rem; letter-spacing: -0.01em; }
-h1 .logo { width: 2.5rem; height: 2.5rem; vertical-align: -0.55rem; margin-right: 0.6rem; }
+.brand { display: flex; align-items: center; gap: 1rem; }
+.brand .logo { width: 5rem; height: 5rem; flex: none; }
 h2 { font-size: 1.15rem; }
 a { color: var(--blue); }
 .muted { color: var(--ink-2); }
@@ -178,6 +179,7 @@ footer { padding: 1rem 2rem 2rem; color: var(--ink-2); font-size: .85rem; }
   .top, main { padding-left: 1rem; padding-right: 1rem; }
   .counters, .dry { margin-left: 1rem; margin-right: 1rem; }
   .tabs { padding: 0 1rem; }
+  .brand .logo { width: 3.5rem; height: 3.5rem; }
   .feed li { grid-template-columns: 1fr; gap: .1rem; }
   .drawer dl { grid-template-columns: 1fr; }
 }
